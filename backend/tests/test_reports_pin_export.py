@@ -43,15 +43,17 @@ def test_single_pin_export_csv_pdf_and_rbac(admin_user, sub_user):
 
     try:
         execute_write(
-            "INSERT INTO pins (id, project_id, sheet_id, item_number, title, discipline, priority, status, x_pct, y_pct, created_at, updated_at) "
-            "VALUES (:id, :pid, :sid, :num, :title, :discipline, :prio, :status, :x, :y, :now, :now)",
+            "INSERT INTO pins (id, project_id, sheet_id, item_number, title, discipline, room_location, description, priority, status, x_pct, y_pct, created_at, updated_at) "
+            "VALUES (:id, :pid, :sid, :num, :title, :discipline, :loc, :desc, :prio, :status, :x, :y, :now, :now)",
             {
                 "id": pin1_id,
                 "pid": project_id,
                 "sid": sheet_id,
                 "num": 9901,
                 "title": "Single Export Target Pin",
-                "discipline": "Electrical",
+                "discipline": "Mechanical / plumbing & Fire Protection",
+                "loc": "Gate 1 — North Mechanical Corridor",
+                "desc": "Verify damper clearance and duct sealing.",
                 "prio": "High",
                 "status": "open",
                 "x": 25.0,

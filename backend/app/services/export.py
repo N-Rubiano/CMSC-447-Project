@@ -279,38 +279,109 @@ def generate_annotated_pdf(project: dict, sheets: list, pins: list, markups: lis
 # ---------------------------------------------------------------------------
 
 def generate_punch_list_report(project: dict, pins: list, sheets: list, audit_logs: list) -> bytes:
-    """Generate a formal punch list report PDF using reportlab."""
+    """Generate a formal punch list report PDF using reportlab with non-overlapping dash-point item cards."""
     try:
-        from reportlab.lib.pagesizes import letter, landscape
+        from xml.sax.saxutils import escape
+        from reportlab.lib.pagesizes import letter
         from reportlab.lib import colors
         from reportlab.lib.units import inch
         from reportlab.platypus import (
             SimpleDocTemplate, Table, TableStyle, Paragraph,
-            Spacer, HRFlowable
+            Spacer, HRFlowable, KeepTogether, Image as RLImage, PageBreak
         )
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-        from reportlab.lib.enums import TA_CENTER, TA_LEFT
+        from reportlab.lib.enums import TA_LEFT, TA_RIGHT
+        from PIL import Image as PILImage
 
         buf = io.BytesIO()
-        doc = SimpleDocTemplate(buf, pagesize=landscape(letter),
-                                leftMargin=0.5*inch, rightMargin=0.5*inch,
-                                topMargin=0.5*inch, bottomMargin=0.5*inch)
+        doc = SimpleDocTemplate(
+            buf,
+            pagesize=letter,
+            leftMargin=0.55 * inch,
+            rightMargin=0.55 * inch,
+            topMargin=0.5 * inch,
+            bottomMargin=0.5 * inch,
+        )
         styles = getSampleStyleSheet()
         elements = []
 
-        # Title
-        title_style = ParagraphStyle("Title", parent=styles["Title"], fontSize=18, spaceAfter=6)
-        elements.append(Paragraph(f"PUNCH LIST REPORT", title_style))
-        elements.append(Paragraph(
-            f"{project.get('name', 'Project')}  |  Code: {project.get('code', 'PRJ')}  |  "
-            f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}",
-            styles["Normal"]
-        ))
-        elements.append(Spacer(1, 0.2*inch))
-        elements.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#1e293b")))
-        elements.append(Spacer(1, 0.15*inch))
+        ink = colors.HexColor("#18181B")
+        text_sec = colors.HexColor("#3F3F46")
+        text_muted = colors.HexColor("#71717A")
+        amber = colors.HexColor("#D97706")
+        card_header_bg = colors.HexColor("#FAF8F4")
+        border_col = colors.HexColor("#E2DDD4")
+        border_subtle = colors.HexColor("#EDE8DF")
 
-        # Stats
+        title_style = ParagraphStyle(
+            "ReportTitle",
+            parent=styles["Title"],
+            fontName="Helvetica-Bold",
+            fontSize=18,
+            leading=22,
+            textColor=ink,
+            alignment=TA_LEFT,
+            spaceAfter=3,
+        )
+        subtitle_style = ParagraphStyle(
+            "ReportSubtitle",
+            parent=styles["Normal"],
+            fontName="Helvetica",
+            fontSize=9.5,
+            leading=13,
+            textColor=text_muted,
+            spaceAfter=10,
+        )
+        section_style = ParagraphStyle(
+            "SectionHeading",
+            parent=styles["Heading2"],
+            fontName="Helvetica-Bold",
+            fontSize=12,
+            leading=16,
+            textColor=ink,
+            spaceBefore=4,
+            spaceAfter=8,
+        )
+        card_title_style = ParagraphStyle(
+            "CardTitle",
+            parent=styles["Normal"],
+            fontName="Helvetica-Bold",
+            fontSize=10.5,
+            leading=14,
+            textColor=ink,
+        )
+        card_meta_right_style = ParagraphStyle(
+            "CardMetaRight",
+            parent=styles["Normal"],
+            fontName="Helvetica-Bold",
+            fontSize=8.5,
+            leading=12,
+            alignment=TA_RIGHT,
+            textColor=text_sec,
+        )
+        bullet_style = ParagraphStyle(
+            "CardBullet",
+            parent=styles["Normal"],
+            fontName="Helvetica",
+            fontSize=9.2,
+            leading=14.5,
+            leftIndent=6,
+            textColor=text_sec,
+        )
+
+        # Header
+        proj_name = escape(str(project.get("name") or "Project"))
+        proj_code = escape(str(project.get("code") or "PRJ"))
+        generated_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+        elements.append(Paragraph("Punch List Report", title_style))
+        elements.append(Paragraph(
+            f"{proj_name} &nbsp;·&nbsp; {proj_code} &nbsp;·&nbsp; Generated {generated_at}",
+            subtitle_style,
+        ))
+        elements.append(HRFlowable(width="100%", thickness=1.5, color=amber))
+        elements.append(Spacer(1, 0.16 * inch))
+
+        # KPI Summary Strip
         total = len(pins)
         closed = sum(1 for p in pins if (p.get("status") or "").lower() in ("closed", "resolved"))
         open_count = sum(1 for p in pins if (p.get("status") or "").lower() in ("open", "assigned"))
@@ -321,79 +392,127 @@ def generate_punch_list_report(project: dict, pins: list, sheets: list, audit_lo
             ["Total Items", "Open", "In Review", "Closed", "Resolution Rate"],
             [str(total), str(open_count), str(in_review), str(closed), f"{resolution_rate}%"],
         ]
-        stat_table = Table(stat_data, colWidths=[1.5*inch]*5)
+        stat_table = Table(stat_data, colWidths=[1.48 * inch] * 5)
         stat_table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e293b")),
+            ("BACKGROUND", (0, 0), (-1, 0), ink),
             ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
             ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-            ("FONTSIZE", (0, 0), (-1, -1), 10),
+            ("FONTSIZE", (0, 0), (-1, 0), 8.5),
+            ("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 1), (-1, 1), 11),
+            ("TEXTCOLOR", (0, 1), (-1, 1), ink),
             ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-            ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.HexColor("#f8fafc"), colors.white]),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 7),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+            ("BOX", (0, 0), (-1, -1), 0.6, border_col),
+            ("INNERGRID", (0, 0), (-1, -1), 0.4, border_col),
+            ("BACKGROUND", (0, 1), (-1, 1), card_header_bg),
         ]))
         elements.append(stat_table)
-        elements.append(Spacer(1, 0.2*inch))
+        elements.append(Spacer(1, 0.2 * inch))
 
         # Build sheets map
         sheet_map = {s["id"]: s for s in sheets}
 
-        # Pin table
+        # Punch Item Cards (Dash-Point Format — zero column overlap)
         if pins:
-            headers = ["#", "Title", "Status", "Priority", "Discipline", "Location",
-                       "Assigned To", "Sheet", "Created"]
-            rows = [headers]
+            item_label = "Punch Item" if len(pins) == 1 else f"Punch Items ({len(pins)})"
+            elements.append(Paragraph(item_label, section_style))
+
             for pin in sorted(pins, key=lambda p: p.get("item_number", 0)):
                 sheet = sheet_map.get(pin.get("sheet_id", ""), {})
-                rows.append([
-                    str(pin.get("item_number", "")),
-                    (pin.get("title") or "")[:40],
-                    format_status_label(pin.get("status", "open")),
-                    (pin.get("priority") or "medium").upper(),
-                    (pin.get("discipline") or "").capitalize(),
-                    (pin.get("room_location") or sheet.get("name") or "")[:18],
-                    (pin.get("assigned_to_company") or "")[:18],
-                    (sheet.get("sheet_number") or "")[:10],
-                    str(pin.get("created_at") or "")[:10],
-                ])
+                item_num = escape(str(pin.get("item_number", "") or "—"))
+                title = escape(str(pin.get("title") or "Untitled Item"))
+                status_text = escape(format_status_label(pin.get("status", "open")))
+                priority_raw = str(pin.get("priority") or "medium").upper()
+                priority_text = escape(priority_raw)
 
-            col_widths = [0.4*inch, 2.2*inch, 1.1*inch, 0.8*inch, 1.0*inch,
-                          1.4*inch, 1.3*inch, 0.8*inch, 0.9*inch]
-            pin_table = Table(rows, colWidths=col_widths, repeatRows=1)
-            pin_table.setStyle(TableStyle([
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0f172a")),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                ("FONTSIZE", (0, 0), (-1, -1), 8),
-                ("ALIGN", (0, 0), (-1, -1), "LEFT"),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("GRID", (0, 0), (-1, -1), 0.3, colors.lightgrey),
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.HexColor("#f1f5f9"), colors.white]),
-                ("ROWHEIGHT", (0, 0), (-1, -1), 16),
-            ]))
-            elements.append(pin_table)
+                discipline_raw = str(pin.get("discipline") or "General").strip()
+                discipline_text = escape(discipline_raw.capitalize() if discipline_raw else "General")
+
+                location_raw = pin.get("room_location") or pin.get("location") or sheet.get("name") or "Field Location"
+                location_text = escape(str(location_raw))
+
+                assignee_raw = (
+                    pin.get("assigned_to_company")
+                    or pin.get("assigned_to_name")
+                    or pin.get("assigned_contractor_name")
+                    or "Unassigned"
+                )
+                assignee_text = escape(str(assignee_raw))
+
+                sheet_num = sheet.get("sheet_number") or sheet.get("number") or ""
+                sheet_name = sheet.get("name") or sheet.get("title") or ""
+                sheet_label = " — ".join([x for x in (sheet_num, sheet_name) if x]) or "—"
+                sheet_text = escape(sheet_label)
+
+                created_text = escape(str(pin.get("created_at") or "—")[:10])
+                due_raw = pin.get("due_date")
+                date_line = f"- <b>Created:</b> {created_text}"
+                if due_raw:
+                    date_line += f" &nbsp;&nbsp;·&nbsp;&nbsp; <b>Due:</b> {escape(str(due_raw)[:10])}"
+
+                prio_color = "#B45309" if priority_raw in ("HIGH", "CRITICAL") else "#3F3F46"
+                header_left = Paragraph(f"#{item_num} — {title}", card_title_style)
+                header_right = Paragraph(
+                    f"{status_text} &nbsp;·&nbsp; <font color='{prio_color}'>{priority_text}</font>",
+                    card_meta_right_style,
+                )
+
+                dash_lines = [
+                    f"- <b>Discipline:</b> {discipline_text}",
+                    f"- <b>Location:</b> {location_text}",
+                    f"- <b>Assigned To:</b> {assignee_text}",
+                    f"- <b>Sheet:</b> {sheet_text}",
+                    date_line,
+                ]
+                desc_raw = (pin.get("description") or "").strip()
+                if desc_raw:
+                    dash_lines.append(f"- <b>Notes:</b> {escape(desc_raw)}")
+
+                body_para = Paragraph("<br/>".join(dash_lines), bullet_style)
+
+                card = Table(
+                    [[header_left, header_right], [body_para, ""]],
+                    colWidths=[5.3 * inch, 2.1 * inch],
+                )
+                card.setStyle(TableStyle([
+                    ("SPAN", (0, 1), (1, 1)),
+                    ("BACKGROUND", (0, 0), (-1, 0), card_header_bg),
+                    ("BACKGROUND", (0, 1), (-1, 1), colors.white),
+                    ("BOX", (0, 0), (-1, -1), 0.6, border_col),
+                    ("LINEBELOW", (0, 0), (-1, 0), 0.5, border_subtle),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                    ("TOPPADDING", (0, 0), (-1, 0), 7),
+                    ("BOTTOMPADDING", (0, 0), (-1, 0), 7),
+                    ("TOPPADDING", (0, 1), (-1, 1), 8),
+                    ("BOTTOMPADDING", (0, 1), (-1, 1), 9),
+                ]))
+                elements.append(KeepTogether([card, Spacer(1, 0.12 * inch)]))
+        else:
+            elements.append(Paragraph("No punch items match the selected scope.", bullet_style))
 
         # Blueprint Pin Map Snapshots
         if sheets:
-            from reportlab.platypus import Image as RLImage, PageBreak, KeepTogether
-            from PIL import Image as PILImage
-
             elements.append(PageBreak())
-            section_style = ParagraphStyle("Section", parent=styles["Heading2"], fontSize=14, spaceAfter=8)
-            elements.append(Paragraph("BLUEPRINT PIN MAPS", section_style))
+            elements.append(Paragraph("Blueprint Pin Maps", section_style))
 
             for sheet in sheets:
                 sheet_pins = [p for p in pins if p.get("sheet_id") == sheet.get("id")]
                 png_bytes = _render_sheet_with_pins_png(sheet, sheet_pins, max_width=1400)
                 pil_dim = PILImage.open(io.BytesIO(png_bytes))
                 pw, ph = pil_dim.size
-                display_w = 9.0 * inch
-                display_h = min(5.2 * inch, display_w * (ph / float(pw or 1)))
-                s_num = sheet.get("sheet_number") or sheet.get("number") or "Sheet"
-                s_name = sheet.get("name") or sheet.get("title") or ""
+                display_w = 7.4 * inch
+                display_h = min(5.4 * inch, display_w * (ph / float(pw or 1)))
+                s_num = escape(str(sheet.get("sheet_number") or sheet.get("number") or "Sheet"))
+                s_name = escape(str(sheet.get("name") or sheet.get("title") or ""))
                 elements.append(KeepTogether([
                     Paragraph(
                         f"<b>{s_num}</b> — {s_name} ({len(sheet_pins)} pinned items)",
-                        styles["Normal"]
+                        styles["Normal"],
                     ),
                     Spacer(1, 0.08 * inch),
                     RLImage(io.BytesIO(png_bytes), width=display_w, height=display_h),
