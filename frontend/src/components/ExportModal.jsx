@@ -114,7 +114,7 @@ export default function ExportModal({
             <div style={{ minWidth: 0 }}>
               <h3 className="export-modal-title">Export Deliverables</h3>
               <div className="export-modal-subtitle">
-                {project?.name || 'Active Project'} · {project?.code || 'PRJ'}
+                Current project: {project?.name || 'Active Project'} ({project?.code || 'PRJ'})
               </div>
             </div>
           </div>
@@ -178,14 +178,17 @@ export default function ExportModal({
                   const floorLabel = [s.building_name, s.floor_level].filter(Boolean).join(' — ');
                   const isCurrent =
                     s.id === activeSheet?.id ||
-                    (selectedFloorId && (s.floor_level || '').toLowerCase() === selectedFloorId.toLowerCase());
+                    ((selectedBuildingId || selectedFloorId) &&
+                      sheetMatchesBuildingAndFloor(s, selectedBuildingId, selectedFloorId));
                   return (
                     <option key={s.id} value={s.id}>
                       {floorLabel || s.name || s.title}{isCurrent ? ' (Current)' : ''}
                     </option>
                   );
                 })}
-                <option value="all">All sheets ({sheets.length})</option>
+                <option value="all">
+                  Current project · All sheets ({sheets.length})
+                </option>
               </select>
             </div>
           )}
