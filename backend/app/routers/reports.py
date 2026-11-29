@@ -39,8 +39,27 @@ def _load_scoped_sheets_and_pins(
     sheet_id: Optional[str] = None,
     building_id: Optional[str] = None,
     floor_level: Optional[str] = None,
+    pin_id: Optional[str] = None,
 ) -> tuple[list, list]:
-    """Load sheets and pins filtered to the requested sheet/floor scope."""
+    """Load sheets and pins filtered to the requested pin, sheet, or floor scope."""
+    if pin_id:
+        pin = execute_one(
+            "SELECT * FROM pins WHERE CAST(id AS TEXT)=:pid AND CAST(project_id AS TEXT)=:proj",
+            {"pid": pin_id, "proj": project_id},
+        )
+        if not pin:
+            raise HTTPException(404, "Punch item not found")
+        if current_user.get("role") != "admin" and not can_user_access_pin(current_user, pin):
+            raise HTTPException(403, "Forbidden: you do not have access to this punch item")
+        pins = [pin]
+        sid = pin.get("sheet_id")
+        sheets = (
+            execute_query("SELECT * FROM sheets WHERE CAST(id AS TEXT)=:sid", {"sid": sid})
+            if sid
+            else []
+        )
+        return sheets, pins
+
     if sheet_id:
         sheets = execute_query("SELECT * FROM sheets WHERE CAST(id AS TEXT)=:id", {"id": sheet_id})
     else:
@@ -76,16 +95,25 @@ def _load_scoped_sheets_and_pins(
     return sheets, pins
 
 
+def _export_filename(project: dict, pins: list, pin_id: Optional[str], suffix: str) -> str:
+    code = project.get("code", "PRJ")
+    if pin_id and pins:
+        item_num = pins[0].get("item_number") or pin_id
+        return f"{code}_Pin_{item_num}_{suffix}"
+    return f"{code}_{suffix}"
+
+
 @router.get("/api/projects/{project_id}/export/annotated-pdf")
 async def export_annotated_pdf(
     project_id: str,
     sheetId: Optional[str] = Query(None),
     buildingId: Optional[str] = Query(None),
     floorLevel: Optional[str] = Query(None),
+    pinId: Optional[str] = Query(None),
     current_user: dict = Depends(get_current_user),
 ):
     project = _require_export_access(current_user, project_id)
-    sheets, pins = _load_scoped_sheets_and_pins(project_id, current_user, sheetId, buildingId, floorLevel)
+    sheets, pins = _load_scoped_sheets_and_pins(project_id, current_user, sheetId, buildingId, floorLevel, pinId)
 
     markups = execute_query(
         "SELECT m.* FROM markups m JOIN sheets s ON CAST(s.id AS TEXT)=CAST(m.sheet_id AS TEXT) WHERE CAST(s.project_id AS TEXT)=:pid",
@@ -93,13 +121,14 @@ async def export_annotated_pdf(
     )
 
     pdf_bytes = generate_annotated_pdf(project, sheets, pins, markups)
-    filename = f"{project.get('code', 'PRJ')}_Annotated_PlanSet.pdf"
+    filename = _export_filename(project, pins, pinId, "Annotated_PlanSet.pdf")
     add_audit_log(
         "EXPORT_ANNOTATED_PDF",
         user_id=current_user.get("id"),
         user_name=current_user.get("name"),
         user_role=current_user.get("role"),
         project_id=project_id,
+        pin_id=pinId,
         details=f"Exported annotated drawing set PDF ({filename}).",
     )
     return Response(
@@ -115,20 +144,22 @@ async def export_punch_report(
     sheetId: Optional[str] = Query(None),
     buildingId: Optional[str] = Query(None),
     floorLevel: Optional[str] = Query(None),
+    pinId: Optional[str] = Query(None),
     current_user: dict = Depends(get_current_user),
 ):
     project = _require_export_access(current_user, project_id)
-    sheets, pins = _load_scoped_sheets_and_pins(project_id, current_user, sheetId, buildingId, floorLevel)
-    audit_logs = get_audit_logs(project_id=project_id)
+    sheets, pins = _load_scoped_sheets_and_pins(project_id, current_user, sheetId, buildingId, floorLevel, pinId)
+    audit_logs = get_audit_logs(project_id=project_id, pin_id=pinId) if pinId else get_audit_logs(project_id=project_id)
 
     pdf_bytes = generate_punch_list_report(project, pins, sheets, audit_logs)
-    filename = f"{project.get('code', 'PRJ')}_PunchList_Report.pdf"
+    filename = _export_filename(project, pins, pinId, "PunchList_Report.pdf")
     add_audit_log(
         "EXPORT_PUNCH_REPORT",
         user_id=current_user.get("id"),
         user_name=current_user.get("name"),
         user_role=current_user.get("role"),
         project_id=project_id,
+        pin_id=pinId,
         details=f"Exported formal punch list PDF report ({filename}).",
     )
     return Response(
@@ -144,10 +175,11 @@ def export_excel(
     sheetId: Optional[str] = Query(None),
     buildingId: Optional[str] = Query(None),
     floorLevel: Optional[str] = Query(None),
+    pinId: Optional[str] = Query(None),
     current_user: dict = Depends(get_current_user),
 ):
     project = _require_export_access(current_user, project_id)
-    sheets, pins = _load_scoped_sheets_and_pins(project_id, current_user, sheetId, buildingId, floorLevel)
+    sheets, pins = _load_scoped_sheets_and_pins(project_id, current_user, sheetId, buildingId, floorLevel, pinId)
     members = execute_query(
         """SELECT u.id, u.name, u.email, u.role, u.company, u.company_id
            FROM users u
@@ -156,13 +188,14 @@ def export_excel(
         {"pid": project_id},
     )
     xlsx_bytes = generate_project_excel(project, pins, sheets, members)
-    filename = f"{project.get('code', 'PRJ')}_Project_Report.xlsx"
+    filename = _export_filename(project, pins, pinId, "Project_Report.xlsx")
     add_audit_log(
         "EXPORT_EXCEL",
         user_id=current_user.get("id"),
         user_name=current_user.get("name"),
         user_role=current_user.get("role"),
         project_id=project_id,
+        pin_id=pinId,
         details=f"Exported Excel project report ({filename}).",
     )
     return Response(
@@ -178,18 +211,20 @@ def export_csv(
     sheetId: Optional[str] = Query(None),
     buildingId: Optional[str] = Query(None),
     floorLevel: Optional[str] = Query(None),
+    pinId: Optional[str] = Query(None),
     current_user: dict = Depends(get_current_user),
 ):
     project = _require_export_access(current_user, project_id)
-    sheets, pins = _load_scoped_sheets_and_pins(project_id, current_user, sheetId, buildingId, floorLevel)
+    sheets, pins = _load_scoped_sheets_and_pins(project_id, current_user, sheetId, buildingId, floorLevel, pinId)
     csv_content = generate_punch_list_csv(pins, sheets)
-    filename = f"{project.get('code', 'PRJ')}_PunchList.csv"
+    filename = _export_filename(project, pins, pinId, "PunchList.csv")
     add_audit_log(
         "EXPORT_CSV",
         user_id=current_user.get("id"),
         user_name=current_user.get("name"),
         user_role=current_user.get("role"),
         project_id=project_id,
+        pin_id=pinId,
         details=f"Exported CSV punch list ({filename}).",
     )
     return Response(

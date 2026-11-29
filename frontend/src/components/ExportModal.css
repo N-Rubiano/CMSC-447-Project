@@ -1,0 +1,224 @@
+.export-modal-card {
+  width: 440px;
+  max-width: 95vw;
+  padding: 0;
+  overflow: hidden;
+}
+
+.export-modal-header {
+  padding: 16px 20px;
+  background-color: var(--surface-muted);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.export-modal-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.export-modal-badge {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-lg);
+  background-color: var(--amber-light);
+  color: var(--amber);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.export-modal-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.export-modal-subtitle {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.export-modal-close {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+}
+
+.export-modal-body {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.export-section-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+}
+
+.export-format-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.export-format-card {
+  width: 100%;
+  text-align: left;
+  padding: 12px;
+  background-color: #FFFFFF;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 120ms ease, background-color 120ms ease, transform 100ms ease;
+}
+
+.export-format-card:hover {
+  border-color: #D4CFC5;
+  background-color: #FBF9F5;
+}
+
+.export-format-card.is-selected {
+  background-color: var(--amber-light);
+  border-color: var(--amber);
+}
+
+.export-format-card:active {
+  transform: scale(0.99);
+}
+
+.export-format-card:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
+.export-format-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.export-format-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.export-format-ext {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background-color: var(--surface-muted);
+  border: 1px solid var(--border);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.export-format-card.is-selected .export-format-ext {
+  background-color: #FFFFFF;
+  border-color: #F59E0B;
+  color: #92400E;
+}
+
+.export-format-title {
+  font-weight: 700;
+  font-size: 13.5px;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.export-format-desc {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+  margin-top: 2px;
+}
+
+.export-scope-select {
+  width: 100%;
+  font-weight: 600;
+  padding-right: 34px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.export-error-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background-color: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
+  color: var(--danger);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.export-submit-btn {
+  width: 100%;
+  height: 42px;
+  font-size: 14px;
+}
+
+.export-spinner {
+  animation: export-spin 900ms linear infinite;
+}
+
+@keyframes export-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 520px) {
+  .export-format-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (pointer: coarse) {
+  .export-modal-close {
+    width: 44px;
+    height: 44px;
+  }
+
+  .export-submit-btn {
+    height: 46px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .export-format-card {
+    transition: none;
+  }
+
+  .export-spinner {
+    animation: none;
+  }
+}

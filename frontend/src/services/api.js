@@ -889,5 +889,64 @@ export const api = {
       console.error('Failed to sync offline queue:', err);
     }
     return { synced: 0 };
+  },
+
+  /**
+   * Download a project, sheet, or single-pin deliverable (.pdf, .xlsx, .csv).
+   */
+  async exportProjectDeliverable({
+    projectId,
+    projectCode = 'PRJ',
+    format = 'punch-report',
+    sheetId = null,
+    pinId = null,
+    itemNumber = null,
+  }) {
+    if (!projectId) {
+      throw new Error('No active project selected.');
+    }
+
+    const params = new URLSearchParams();
+    if (pinId) {
+      params.set('pinId', pinId);
+    } else if (sheetId && sheetId !== 'all') {
+      params.set('sheetId', sheetId);
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
+
+    const suffixByFormat = {
+      'annotated-pdf': 'Annotated_PlanSet.pdf',
+      'punch-report': 'PunchList_Report.pdf',
+      excel: 'Project_Report.xlsx',
+      csv: 'PunchList.csv',
+    };
+    const suffix = suffixByFormat[format] || 'PunchList.csv';
+    const prefix = pinId ? `${projectCode}_Pin_${itemNumber || pinId}` : projectCode;
+    const filename = `${prefix}_${suffix}`;
+    const url = `${BASE_URL}/projects/${projectId}/export/${format}${qs}`;
+
+    const token = await getToken();
+    if (!token) {
+      throw new Error('Authentication required: please sign in again.');
+    }
+
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({ detail: `Server error (${res.status})` }));
+      throw new Error(errData.detail || errData.error || `Export failed with status ${res.status}`);
+    }
+
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(objectUrl);
   }
 };
