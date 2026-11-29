@@ -27,11 +27,13 @@ export const localDb = new Proxy({}, {
 });
 
 // Socket.io singleton
+const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+
 let socket = null;
 
 export function getSocket() {
   if (!socket) {
-    socket = io(window.location.origin, {
+    socket = io(API_ORIGIN || window.location.origin, {
       transports: ['websocket', 'polling'],
       reconnectionAttempts: 10,
       reconnectionDelay: 1000
@@ -84,7 +86,7 @@ async function authFetch(url, options = {}) {
 // -------------------------------------------------------------
 // API CLIENT
 // -------------------------------------------------------------
-const BASE_URL = '/api';
+const BASE_URL = API_ORIGIN ? `${API_ORIGIN}/api` : '/api';
 
 let _meInFlightPromise = null;
 
