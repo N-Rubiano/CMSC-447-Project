@@ -466,15 +466,16 @@ async def upload_revision(
              by=sheet.get("uploaded_by"), notes=sheet.get("change_notes", "Superseded"), now=now),
     )
 
-    file_path, filename = _save_upload(file)
+    local_file_path, filename, public_url = _save_upload(file)
     updates: dict = {"version": new_version, "change_notes": change_notes,
                      "file_name": file.filename, "updated_at": now, "uploaded_by": current_user.get("id")}
     if is_pdf:
-        dims = _get_pdf_page_count_and_dims(file_path)
-        updates.update({"file_path": file_path, "image_path": None, "image_url": None,
+        dims = _get_pdf_page_count_and_dims(local_file_path)
+        updates.update({"file_path": public_url or local_file_path, "image_path": None, "image_url": None,
                          "width_pts": int(dims[0][0]), "height_pts": int(dims[0][1])})
     else:
-        updates.update({"file_path": None, "image_path": file_path, "image_url": f"/uploads/{filename}"})
+        updates.update({"file_path": None, "image_path": public_url or local_file_path,
+                        "image_url": public_url or f"/uploads/{filename}"})
 
     if buildingName:
         updates["building_name"] = buildingName
