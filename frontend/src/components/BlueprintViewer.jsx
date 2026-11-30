@@ -81,10 +81,17 @@ export default function BlueprintViewer({
   const containerRef = useRef(null);
   const pdfCanvasRef = useRef(null);
   const [pdfRendered, setPdfRendered] = useState(false);
+  const [imageLoadFailed, setImageLoadFailed] = useState(false);
+  const [pdfLoadFailed, setPdfLoadFailed] = useState(false);
 
   const pdfUrl = activeSheet?.pdf_url ||
     (activeSheet?.file_path ? `/api/sheets/${activeSheet.id}/pdf` : null) ||
     (typeof activeSheet?.image_url === 'string' && activeSheet.image_url.endsWith('.pdf') ? activeSheet.image_url : null);
+
+  useEffect(() => {
+    setImageLoadFailed(false);
+    setPdfLoadFailed(false);
+  }, [activeSheet?.id, activeSheet?.image_url, pdfUrl]);
 
   useEffect(() => {
     let isCurrent = true;
@@ -96,12 +103,21 @@ export default function BlueprintViewer({
     if (!canvas) return;
 
     renderPdfToCanvas(pdfUrl, activeSheet.page_index || 0, canvas).then(result => {
-      if (isCurrent && result.success) {
-        setPdfRendered(true);
+      if (isCurrent) {
+        if (result?.success) {
+          setPdfRendered(true);
+          setPdfLoadFailed(false);
+        } else {
+          setPdfRendered(false);
+          setPdfLoadFailed(true);
+        }
       }
     }).catch(err => {
       console.warn('PDF canvas render failed:', err);
-      if (isCurrent) setPdfRendered(false);
+      if (isCurrent) {
+        setPdfRendered(false);
+        setPdfLoadFailed(true);
+      }
     });
 
     return () => { isCurrent = false; };
@@ -535,12 +551,13 @@ export default function BlueprintViewer({
         <div style={{ position: 'relative', width: '100%', height: '100%' }}>
 
         {/* ── Mode A: Uploaded Blueprint Image or Rendered PDF Canvas ─────────────────────── */}
-        {activeSheet?.image_url || pdfUrl ? (
+        {(activeSheet?.image_url && !imageLoadFailed) || (pdfUrl && !pdfLoadFailed) ? (
           <>
-            {activeSheet?.image_url ? (
+            {activeSheet?.image_url && !imageLoadFailed ? (
               <img
                 src={activeSheet.image_url}
                 alt={activeSheet.title || activeSheet.name || 'Blueprint'}
+                onError={() => setImageLoadFailed(true)}
                 style={{
                   display: 'block',
                   width: activeSheet?.dimensions?.width || 1400,
