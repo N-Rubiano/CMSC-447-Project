@@ -62,6 +62,7 @@
 .dashboard-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -88,6 +89,7 @@
 .dashboard-btn-secondary:hover {
   background-color: var(--surface-hover, #F2EFE9);
   border-color: #C4BAA8;
+  transform: translateY(-1px);
 }
 
 .dashboard-btn-secondary:active {

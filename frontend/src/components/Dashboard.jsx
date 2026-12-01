@@ -384,7 +384,7 @@ export default function Dashboard({
               {selectedFloor && (
                 <>
                   <ChevronRight size={12} color="#A8A29E" />
-                  <span className="dashboard-breadcrumb__item--active">Floor {selectedFloor}</span>
+                  <span className="dashboard-breadcrumb__item--active">{selectedFloor}</span>
                 </>
               )}
             </nav>
@@ -412,10 +412,10 @@ export default function Dashboard({
             <button
               type="button"
               onClick={onOpenBlueprint}
-              className="dashboard-btn-secondary"
+              className="dashboard-btn-primary"
               title="Open Architectural Blueprint Drawing"
             >
-              <Layers size={15} color="#5C3A21" />
+              <Layers size={15} />
               <span>Open Blueprint</span>
             </button>
           )}
@@ -441,18 +441,6 @@ export default function Dashboard({
             >
               <Download size={15} color="#5C3A21" />
               <span>Export</span>
-            </button>
-          )}
-
-          {onNewPunch && (
-            <button
-              type="button"
-              onClick={onNewPunch}
-              className="dashboard-btn-primary"
-              title="Create New Field Punch Item"
-            >
-              <Plus size={16} strokeWidth={2.5} />
-              <span>New Punch</span>
             </button>
           )}
         </div>
