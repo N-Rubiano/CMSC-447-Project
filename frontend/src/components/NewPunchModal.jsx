@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { X, MapPin, AlertTriangle, Upload, CheckCircle2, Crosshair, Maximize2 } from 'lucide-react';
+import { X, MapPin, AlertTriangle, Upload, CheckCircle2, Crosshair, Maximize2, ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
 import { TRADES, TRADE_PARTNERS } from '../data/mockData';
 import {
   umbcBuildings,
@@ -45,6 +45,12 @@ export default function NewPunchModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const pickerCanvasRef = useRef(null);
+  const pickerViewportRef = useRef(null);
+  const pickerSurfaceRef = useRef(null);
+  const pickerOriginRef = useRef(null);
+  const [pickerZoom, setPickerZoom] = useState(1);
+  const [pickerPan, setPickerPan] = useState({ x: 0, y: 0 });
+  const [pickerDragging, setPickerDragging] = useState(false);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfFailed, setPdfFailed] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
@@ -169,6 +175,8 @@ export default function NewPunchModal({
   useEffect(() => {
     setImgFailed(false);
     setPdfFailed(false);
+    setPickerZoom(1);
+    setPickerPan({ x: 0, y: 0 });
     if (!isOpen || !matchedSheet || hasImageUrl || !matchedPdfUrl) {
       setPdfLoading(false);
       return;
@@ -248,13 +256,88 @@ export default function NewPunchModal({
     });
   };
 
-  const handleBlueprintClick = (e) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const xPct = parseFloat(Math.min(Math.max(((e.clientX - rect.left) / rect.width) * 100, 0), 100).toFixed(1));
-    const yPct = parseFloat(Math.min(Math.max(((e.clientY - rect.top) / rect.height) * 100, 0), 100).toFixed(1));
-    const gridLocation = computeGridLocation(xPct, yPct);
-    setPinCoords({ x_pct: xPct, y_pct: yPct, gridLocation });
+  const resetPickerView = () => {
+    setPickerZoom(1);
+    setPickerPan({ x: 0, y: 0 });
+  };
+
+  const zoomPickerAt = (factor, clientX = null, clientY = null) => {
+    const vp = pickerViewportRef.current;
+    if (!vp) return;
+    const rect = vp.getBoundingClientRect();
+    const px = clientX !== null ? clientX - rect.left : rect.width / 2;
+    const py = clientY !== null ? clientY - rect.top : rect.height / 2;
+
+    setPickerZoom((prevZoom) => {
+      const nextZoom = Math.min(Math.max(prevZoom * factor, 1), 5);
+      if (nextZoom <= 1.01) {
+        setPickerPan({ x: 0, y: 0 });
+        return 1;
+      }
+      const ratio = nextZoom / prevZoom;
+      setPickerPan((prevPan) => ({
+        x: px - (px - prevPan.x) * ratio,
+        y: py - (py - prevPan.y) * ratio,
+      }));
+      return nextZoom;
+    });
+  };
+
+  const handlePickerWheel = (e) => {
+    if (e.target.closest('[data-picker-hud]')) return;
+    e.preventDefault();
+    zoomPickerAt(e.deltaY < 0 ? 1.18 : 0.85, e.clientX, e.clientY);
+  };
+
+  const handlePickerPointerDown = (e) => {
+    if (e.target.closest('[data-picker-hud]')) return;
+    if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+    if (e.currentTarget.setPointerCapture && e.pointerId !== undefined) {
+      try { e.currentTarget.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+    pickerOriginRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      startPanX: pickerPan.x,
+      startPanY: pickerPan.y,
+      moved: false,
+    };
+    setPickerDragging(true);
+  };
+
+  const handlePickerPointerMove = (e) => {
+    const origin = pickerOriginRef.current;
+    if (!origin || !pickerDragging) return;
+    const dx = e.clientX - origin.x;
+    const dy = e.clientY - origin.y;
+    if (!origin.moved && Math.hypot(dx, dy) > 5) {
+      origin.moved = true;
+    }
+    if (origin.moved) {
+      setPickerPan({ x: origin.startPanX + dx, y: origin.startPanY + dy });
+    }
+  };
+
+  const handlePickerPointerUp = (e) => {
+    const origin = pickerOriginRef.current;
+    pickerOriginRef.current = null;
+    if (e.currentTarget?.releasePointerCapture && e.pointerId !== undefined) {
+      try {
+        if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch (_) {}
+    }
+    setPickerDragging(false);
+
+    if (origin && !origin.moved && e.type === 'pointerup' && pickerSurfaceRef.current) {
+      const rect = pickerSurfaceRef.current.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const xPct = parseFloat(Math.min(Math.max(((e.clientX - rect.left) / rect.width) * 100, 0), 100).toFixed(1));
+      const yPct = parseFloat(Math.min(Math.max(((e.clientY - rect.top) / rect.height) * 100, 0), 100).toFixed(1));
+      const gridLocation = computeGridLocation(xPct, yPct);
+      setPinCoords({ x_pct: xPct, y_pct: yPct, gridLocation });
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -560,10 +643,15 @@ export default function NewPunchModal({
                   </div>
 
                   <div
+                    ref={pickerViewportRef}
                     role="button"
                     tabIndex={0}
-                    aria-label="Click on blueprint to place punch pin"
-                    onClick={handleBlueprintClick}
+                    aria-label="Click on blueprint to place punch pin, drag to pan, scroll to zoom"
+                    onWheel={handlePickerWheel}
+                    onPointerDown={handlePickerPointerDown}
+                    onPointerMove={handlePickerPointerMove}
+                    onPointerUp={handlePickerPointerUp}
+                    onPointerCancel={handlePickerPointerUp}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
@@ -575,27 +663,146 @@ export default function NewPunchModal({
                     style={{
                       position: 'relative',
                       width: '100%',
-                      maxHeight: 240,
+                      height: 250,
                       overflow: 'hidden',
                       borderRadius: 6,
                       border: pinCoords ? '2px solid #059669' : '2px dashed #D97706',
                       backgroundColor: '#FFFFFF',
-                      cursor: 'crosshair',
+                      cursor: pickerDragging && pickerOriginRef.current?.moved ? 'grabbing' : 'crosshair',
+                      touchAction: 'none',
+                      userSelect: 'none',
                     }}
                   >
-                    {hasImageUrl && !imgFailed ? (
-                      <img
-                        src={matchedSheet.image_url}
-                        alt={matchedSheet.name || 'Assigned blueprint'}
-                        onError={() => setImgFailed(true)}
-                        style={{ width: '100%', maxHeight: 240, objectFit: 'contain', display: 'block', userSelect: 'none' }}
-                      />
-                    ) : (
-                      <canvas
-                        ref={pickerCanvasRef}
-                        style={{ width: '100%', maxHeight: 240, objectFit: 'contain', display: 'block' }}
-                      />
-                    )}
+                    {/* Compact Zoom & Reset HUD */}
+                    <div
+                      data-picker-hud="true"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                      style={{
+                        position: 'absolute',
+                        top: 8,
+                        right: 8,
+                        zIndex: 5,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 2,
+                        padding: '3px 6px',
+                        borderRadius: 999,
+                        backgroundColor: 'rgba(24, 24, 27, 0.85)',
+                        color: '#FFFFFF',
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => zoomPickerAt(0.8)}
+                        title="Zoom out"
+                        aria-label="Zoom out blueprint preview"
+                        style={{ background: 'none', border: 'none', color: '#FFFFFF', cursor: 'pointer', padding: 3, display: 'flex' }}
+                      >
+                        <ZoomOut size={12} aria-hidden="true" />
+                      </button>
+                      <span style={{ minWidth: 34, textAlign: 'center', fontFamily: 'var(--font-mono)' }}>
+                        {Math.round(pickerZoom * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => zoomPickerAt(1.25)}
+                        title="Zoom in"
+                        aria-label="Zoom in blueprint preview"
+                        style={{ background: 'none', border: 'none', color: '#FFFFFF', cursor: 'pointer', padding: 3, display: 'flex' }}
+                      >
+                        <ZoomIn size={12} aria-hidden="true" />
+                      </button>
+                      {pickerZoom > 1 && (
+                        <button
+                          type="button"
+                          onClick={resetPickerView}
+                          title="Reset zoom"
+                          aria-label="Reset blueprint preview zoom"
+                          style={{ background: 'none', border: 'none', color: '#F59E0B', cursor: 'pointer', padding: 3, display: 'flex' }}
+                        >
+                          <RotateCcw size={11} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Transformed Blueprint Surface + Locked Pin Marker */}
+                    <div
+                      ref={pickerSurfaceRef}
+                      style={{
+                        position: 'relative',
+                        width: '100%',
+                        height: '100%',
+                        transform: `translate(${pickerPan.x}px, ${pickerPan.y}px) scale(${pickerZoom})`,
+                        transformOrigin: '0 0',
+                        transition: pickerDragging ? 'none' : 'transform 80ms ease-out',
+                      }}
+                    >
+                      {hasImageUrl && !imgFailed ? (
+                        <img
+                          src={matchedSheet.image_url}
+                          alt={matchedSheet.name || 'Assigned blueprint'}
+                          onError={() => setImgFailed(true)}
+                          draggable={false}
+                          style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', pointerEvents: 'none' }}
+                        />
+                      ) : (
+                        <canvas
+                          ref={pickerCanvasRef}
+                          style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', pointerEvents: 'none' }}
+                        />
+                      )}
+
+                      {pinCoords && (
+                        <div
+                          aria-hidden="true"
+                          style={{
+                            position: 'absolute',
+                            left: `${pinCoords.x_pct}%`,
+                            top: `${pinCoords.y_pct}%`,
+                            transform: `translate(-50%, -100%) scale(${1 / Math.max(1, pickerZoom * 0.65)})`,
+                            transformOrigin: '50% 100%',
+                            pointerEvents: 'none',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                          }}
+                        >
+                          <div
+                            style={{
+                              minWidth: 26,
+                              height: 26,
+                              padding: '0 6px',
+                              borderRadius: '999px',
+                              backgroundColor: (TRADES[trade] || TRADES.AC).color,
+                              color: '#FFFFFF',
+                              fontSize: 10,
+                              fontWeight: 800,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              border: '2px solid #FFFFFF',
+                              boxShadow: '0 2px 8px rgba(0,0,0,0.35)',
+                            }}
+                          >
+                            {trade}
+                          </div>
+                          <div
+                            style={{
+                              width: 0,
+                              height: 0,
+                              borderLeft: '5px solid transparent',
+                              borderRight: '5px solid transparent',
+                              borderTop: `7px solid ${(TRADES[trade] || TRADES.AC).color}`,
+                              marginTop: -1,
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
 
                     {pdfLoading && (
                       <div
@@ -612,52 +819,6 @@ export default function NewPunchModal({
                         }}
                       >
                         Rendering blueprint PDF...
-                      </div>
-                    )}
-
-                    {pinCoords && (
-                      <div
-                        aria-hidden="true"
-                        style={{
-                          position: 'absolute',
-                          left: `${pinCoords.x_pct}%`,
-                          top: `${pinCoords.y_pct}%`,
-                          transform: 'translate(-50%, -100%)',
-                          pointerEvents: 'none',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          alignItems: 'center',
-                        }}
-                      >
-                        <div
-                          style={{
-                            minWidth: 26,
-                            height: 26,
-                            padding: '0 6px',
-                            borderRadius: '999px',
-                            backgroundColor: (TRADES[trade] || TRADES.AC).color,
-                            color: '#FFFFFF',
-                            fontSize: 10,
-                            fontWeight: 800,
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            border: '2px solid #FFFFFF',
-                            boxShadow: '0 2px 8px rgba(0,0,0,0.35)',
-                          }}
-                        >
-                          {trade}
-                        </div>
-                        <div
-                          style={{
-                            width: 0,
-                            height: 0,
-                            borderLeft: '5px solid transparent',
-                            borderRight: '5px solid transparent',
-                            borderTop: `7px solid ${(TRADES[trade] || TRADES.AC).color}`,
-                            marginTop: -1,
-                          }}
-                        />
                       </div>
                     )}
                   </div>
