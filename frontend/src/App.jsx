@@ -225,6 +225,7 @@ export default function App() {
   const [newPunchCoords, setNewPunchCoords] = useState(null);
   const [pendingPunchDraft, setPendingPunchDraft] = useState(null);
   const [reopenPunchAfterUpload, setReopenPunchAfterUpload] = useState(false);
+  const [blueprintViewerTool, setBlueprintViewerTool] = useState(null);
 
   // Blueprint Upload Modal State
   const [isBlueprintUploadOpen, setIsBlueprintUploadOpen] = useState(() => {
@@ -1207,6 +1208,8 @@ export default function App() {
               onOpenUploadModal={canEditDocs ? (mode, target) => handleOpenUploadBlueprint(mode, target) : undefined}
               onExportProject={canExportProject ? () => setIsExportModalOpen(true) : undefined}
               currentUser={currentUser}
+              requestedTool={blueprintViewerTool}
+              onToolConsumed={() => setBlueprintViewerTool(null)}
             />
           </Suspense>
         )}
@@ -1323,6 +1326,7 @@ export default function App() {
                   if (sheet.building_id) setSelectedBuildingId(sheet.building_id);
                   if (sheet.floor_level) setSelectedFloorId(sheet.floor_level);
                 }
+                setBlueprintViewerTool('dropPin');
                 setIsNewPunchModalOpen(false);
                 setActiveModule('blueprints');
               }}

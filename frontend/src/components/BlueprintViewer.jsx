@@ -77,7 +77,9 @@ export default function BlueprintViewer({
   onExportProject,
   selectedBuilding,
   selectedFloor,
-  currentUser
+  currentUser,
+  requestedTool = null,
+  onToolConsumed
 }) {
   const containerRef = useRef(null);
   const pdfCanvasRef = useRef(null);
@@ -105,6 +107,7 @@ export default function BlueprintViewer({
 
     renderPdfToCanvas(pdfUrl, activeSheet.page_index || 0, canvas).then(result => {
       if (isCurrent) {
+        if (result?.cancelled) return;
         if (result?.success) {
           setPdfRendered(true);
           setPdfLoadFailed(false);
@@ -138,6 +141,13 @@ export default function BlueprintViewer({
 
   // Tool states
   const [activeTool, setActiveTool] = useState('select'); // 'select' | 'dropPin' | 'measure'
+
+  useEffect(() => {
+    if (requestedTool) {
+      setActiveTool(requestedTool);
+      onToolConsumed?.();
+    }
+  }, [requestedTool, onToolConsumed]);
   const [showLayersMenu, setShowLayersMenu] = useState(false);
   const [layers, setLayers] = useState({ pins: true, grid: true, rooms: true, dimensions: true });
 

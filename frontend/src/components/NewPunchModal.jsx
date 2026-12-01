@@ -182,6 +182,7 @@ export default function NewPunchModal({
       .then((res) => {
         if (!active) return;
         setPdfLoading(false);
+        if (res?.cancelled) return;
         if (!res?.success) {
           setPdfFailed(true);
           canvas.width = 1200;
