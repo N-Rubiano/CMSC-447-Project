@@ -126,6 +126,20 @@ def _load_sheet_pil_image(sheet: dict, target_w: int = 1400, target_h: int = 900
         page_idx = int(sheet.get("page_index") or 0)
 
         try:
+            import fitz  # PyMuPDF
+            doc = fitz.open(stream=raw_bytes, filetype="pdf")
+            if len(doc) > 0:
+                idx = max(0, min(page_idx, len(doc) - 1))
+                page = doc[idx]
+                scale = max(1.5, min(3.0, 1600.0 / max(1.0, float(page.rect.width))))
+                pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+                pil_img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                doc.close()
+                return pil_img
+        except Exception:
+            pass
+
+        try:
             import pypdfium2 as pdfium
             pdf_doc = pdfium.PdfDocument(raw_bytes)
             idx = max(0, min(page_idx, len(pdf_doc) - 1))
@@ -150,6 +164,8 @@ def _load_sheet_pil_image(sheet: dict, target_w: int = 1400, target_h: int = 900
                 for im in page.images:
                     try:
                         decoded = Image.open(io.BytesIO(im.data)).convert("RGB")
+                        if decoded.width < 400 or decoded.height < 400:
+                            continue
                         area = decoded.width * decoded.height
                         if area > best_area:
                             best_area = area
