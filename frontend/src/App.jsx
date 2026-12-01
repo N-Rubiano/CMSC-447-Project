@@ -69,6 +69,43 @@ const DEMO_USER = {
 };
 
 
+const VALID_WORKSPACE_MODULES = new Set(['dashboard', 'blueprints', 'documents', 'photos', 'team', 'settings']);
+const VALID_PUBLIC_VIEWS = new Set(['landing', 'login', 'demo', 'privacy', 'terms']);
+
+function parseLocationRoute() {
+  if (typeof window === 'undefined') {
+    return { module: 'dashboard', publicView: 'landing', buildingId: null, floorId: null, sheetId: null, pinId: null };
+  }
+  const pathSeg = (window.location.pathname || '/').replace(/^\/+|\/+$/g, '').split('/')[0].toLowerCase();
+  const params = new URLSearchParams(window.location.search || '');
+  const tabParam = (params.get('tab') || '').toLowerCase();
+  const module = VALID_WORKSPACE_MODULES.has(pathSeg)
+    ? pathSeg
+    : (VALID_WORKSPACE_MODULES.has(tabParam) ? tabParam : 'dashboard');
+
+  let publicView = 'landing';
+  if (params.get('publicView') && VALID_PUBLIC_VIEWS.has(params.get('publicView'))) {
+    publicView = params.get('publicView');
+  } else if (pathSeg === 'login') {
+    publicView = 'login';
+  } else if (pathSeg === 'privacy') {
+    publicView = 'privacy';
+  } else if (pathSeg === 'terms') {
+    publicView = 'terms';
+  } else if (pathSeg === 'demo') {
+    publicView = 'demo';
+  }
+
+  return {
+    module,
+    publicView,
+    buildingId: params.get('building') || null,
+    floorId: params.get('floor') || null,
+    sheetId: params.get('sheet') || null,
+    pinId: params.get('pin') || null,
+  };
+}
+
 export default function App() {
   // -------------------------------------------------------------
   // AUTH STATE & INITIALIZATION
@@ -87,13 +124,7 @@ export default function App() {
     } catch (_) {}
     return false;
   });
-  const [publicView, setPublicView] = useState(() => {
-    try {
-      const p = new URLSearchParams(window.location.search);
-      if (p.get('publicView')) return p.get('publicView');
-    } catch (_) {}
-    return 'landing';
-  });
+  const [publicView, setPublicView] = useState(() => parseLocationRoute().publicView);
   const [onboardingToken, setOnboardingToken] = useState(() => {
     try {
       if (typeof window === 'undefined') return null;
@@ -181,31 +212,19 @@ export default function App() {
   // -------------------------------------------------------------
   // UMBC CAMPUS BUILDING & FLOOR SELECTION STATE
   // -------------------------------------------------------------
-  const [selectedBuildingId, setSelectedBuildingId] = useState(null);
-  const [selectedFloorId, setSelectedFloorId] = useState(null);
+  const [selectedBuildingId, setSelectedBuildingId] = useState(() => parseLocationRoute().buildingId);
+  const [selectedFloorId, setSelectedFloorId] = useState(() => parseLocationRoute().floorId);
 
   // -------------------------------------------------------------
   // PUNCH LIST & APP DATA STATE
   // -------------------------------------------------------------
   const [punchItems, setPunchItems] = useState(INITIAL_PUNCH_ITEMS);
-  const [selectedPinId, setSelectedPinId] = useState(() => {
-    try {
-      return new URLSearchParams(window.location.search).get('pin') || null;
-    } catch (_) {
-      return null;
-    }
-  });
+  const [selectedPinId, setSelectedPinId] = useState(() => parseLocationRoute().pinId);
 
   // -------------------------------------------------------------
   // VIEW NAVIGATION & SYNC STATE
   // -------------------------------------------------------------
-  const [activeModule, setActiveModule] = useState(() => {
-    try {
-      return new URLSearchParams(window.location.search).get('tab') || 'dashboard';
-    } catch (_) {
-      return 'dashboard';
-    }
-  });
+  const [activeModule, setActiveModule] = useState(() => parseLocationRoute().module);
   const [syncState, setSyncState] = useState(() => (typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'synced')); // 'synced' | 'syncing' | 'offline'
   const [queuedCount, setQueuedCount] = useState(0);
   const [isQuickSearchOpen, setIsQuickSearchOpen] = useState(() => {
@@ -226,6 +245,8 @@ export default function App() {
   const [pendingPunchDraft, setPendingPunchDraft] = useState(null);
   const [reopenPunchAfterUpload, setReopenPunchAfterUpload] = useState(false);
   const [blueprintViewerTool, setBlueprintViewerTool] = useState(null);
+  const isPopStateNavRef = React.useRef(false);
+  const hasSyncedInitialUrlRef = React.useRef(false);
 
   // Blueprint Upload Modal State
   const [isBlueprintUploadOpen, setIsBlueprintUploadOpen] = useState(() => {
@@ -334,6 +355,15 @@ export default function App() {
             return [...dbSheets, ...remaining];
           });
           setActiveSheet(prev => {
+            const route = parseLocationRoute();
+            if (route.sheetId) {
+              const byUrl = dbSheets.find(s => s.id === route.sheetId);
+              if (byUrl) return byUrl;
+            }
+            if (route.buildingId && route.floorId) {
+              const byBldFloor = dbSheets.find(s => sheetMatchesBuildingAndFloor(s, route.buildingId, route.floorId));
+              if (byBldFloor) return byBldFloor;
+            }
             if (prev && !dbSheets.some(s => s.id === prev.id)) return dbSheets[0] || null;
             return prev;
           });
@@ -539,6 +569,82 @@ export default function App() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
+
+  // Browser Back / Forward navigation (popstate)
+  useEffect(() => {
+    const handlePopState = () => {
+      const route = parseLocationRoute();
+      isPopStateNavRef.current = true;
+      setPublicView(route.publicView);
+      setActiveModule(route.module);
+      setSelectedBuildingId(route.buildingId);
+      setSelectedFloorId(route.floorId);
+      setSelectedPinId(route.pinId);
+
+      if (route.sheetId) {
+        const match = sheets.find(s => s.id === route.sheetId);
+        if (match) setActiveSheet(match);
+      } else if (route.buildingId && route.floorId) {
+        const match = sheets.find(s => sheetMatchesBuildingAndFloor(s, route.buildingId, route.floorId));
+        setActiveSheet(match || null);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [sheets]);
+
+  // Sync active route, building/floor, sheet, and pin to URL path + history
+  useEffect(() => {
+    if (typeof window === 'undefined' || authInitializing || onboardingToken) return;
+    const isWorkspace = isAuthenticated || publicView === 'demo';
+    let targetPath = '/';
+    const params = new URLSearchParams();
+
+    if (!isWorkspace) {
+      if (publicView === 'login') targetPath = '/login';
+      else if (publicView === 'privacy') targetPath = '/privacy';
+      else if (publicView === 'terms') targetPath = '/terms';
+      else targetPath = '/';
+    } else {
+      const mod = VALID_WORKSPACE_MODULES.has(activeModule) ? activeModule : 'dashboard';
+      targetPath = publicView === 'demo' && !isAuthenticated ? `/demo` : `/${mod}`;
+      if (publicView === 'demo' && !isAuthenticated && mod !== 'dashboard') {
+        params.set('tab', mod);
+      }
+      if (selectedBuildingId) params.set('building', selectedBuildingId);
+      if (selectedFloorId) params.set('floor', selectedFloorId);
+      if (mod === 'blueprints' && activeSheet?.id) params.set('sheet', activeSheet.id);
+      if (selectedPinId) params.set('pin', selectedPinId);
+    }
+
+    const qs = params.toString();
+    const nextUrl = qs ? `${targetPath}?${qs}` : targetPath;
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+
+    if (isPopStateNavRef.current) {
+      isPopStateNavRef.current = false;
+      return;
+    }
+
+    if (nextUrl !== currentUrl) {
+      if (!hasSyncedInitialUrlRef.current) {
+        window.history.replaceState({}, document.title, nextUrl);
+      } else {
+        window.history.pushState({}, document.title, nextUrl);
+      }
+    }
+    hasSyncedInitialUrlRef.current = true;
+  }, [
+    authInitializing,
+    onboardingToken,
+    isAuthenticated,
+    publicView,
+    activeModule,
+    selectedBuildingId,
+    selectedFloorId,
+    activeSheet?.id,
+    selectedPinId,
+  ]);
 
   // -------------------------------------------------------------------
   // INITIAL AUTH RESTORATION (Session & Local Cache)
