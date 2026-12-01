@@ -336,35 +336,11 @@ export default function LandingPage({ onLaunchWorkspace, onOpenLogin, onLegalPag
 
             <p className="caption-1 lp-hero__proof-line">
               <ShieldCheck size={16} style={{ color: '#16A34A', flexShrink: 0 }} />
-              <span>14,820 verified punch items resolved across 340 active drawing sheets with a 98.4% closeout rate.</span>
+              <span>Pin-to-blueprint defect tracking, photo verification, and role-based closeout.</span>
             </p>
 
             {/* Interactive Drawing Stage Mockup */}
             <BlueprintHeroMockup onLaunch={onLaunchWorkspace} />
-          </div>
-        </section>
-
-        {/* ── Section 2: Proof Strip ─────────────────────────────────── */}
-        <section className="lp-section" style={{ paddingTop: 0 }}>
-          <div className="lp-container">
-            <div className="lp-proof-grid">
-              <div className="lp-proof-item">
-                <span className="heading-2 lp-proof-item__number">98.4%</span>
-                <span className="caption-1 lp-proof-item__label">Verified closeout rate</span>
-              </div>
-              <div className="lp-proof-item">
-                <span className="heading-2 lp-proof-item__number">14,820+</span>
-                <span className="caption-1 lp-proof-item__label">Punches resolved on site</span>
-              </div>
-              <div className="lp-proof-item">
-                <span className="heading-2 lp-proof-item__number">340+</span>
-                <span className="caption-1 lp-proof-item__label">Active drawing sheets tracked</span>
-              </div>
-              <div className="lp-proof-item">
-                <span className="heading-2 lp-proof-item__number">&lt; 100ms</span>
-                <span className="caption-1 lp-proof-item__label">WebSocket field sync latency</span>
-              </div>
-            </div>
           </div>
         </section>
 
