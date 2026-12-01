@@ -8,6 +8,7 @@ import base64
 import csv
 import io
 import json
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -67,13 +68,34 @@ def _resolve_upload_path(raw_path: str | None) -> Path | None:
     return None
 
 
+def _load_bytes_from_source(raw_path: str | None) -> tuple[bytes | None, str]:
+    """Load file bytes from local disk or remote HTTP(S) URL. Returns (bytes_or_none, lower_ext)."""
+    if not raw_path or not isinstance(raw_path, str):
+        return None, ""
+    if raw_path.startswith(("http://", "https://")):
+        ext = Path(raw_path.split("?", 1)[0]).suffix.lower()
+        try:
+            req = urllib.request.Request(raw_path, headers={"User-Agent": "PunchListPro-Export/1.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return resp.read(), ext
+        except Exception:
+            return None, ext
+    resolved = _resolve_upload_path(raw_path)
+    if resolved:
+        try:
+            return resolved.read_bytes(), resolved.suffix.lower()
+        except Exception:
+            return None, resolved.suffix.lower()
+    return None, ""
+
+
 def _load_sheet_pil_image(sheet: dict, target_w: int = 1400, target_h: int = 900):
     """Load actual PDF/raster blueprint image if available, else draw CAD grid canvas."""
     from PIL import Image, ImageDraw, ImageFont
 
     image_exts = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif"}
 
-    # 1. Try local image_path, image_url (/uploads/...), or file_path if raster
+    # 1. Try local/remote image_path, image_url, or file_path if raster
     for candidate_key in ("image_path", "image_url", "file_path"):
         val = sheet.get(candidate_key)
         if not val or not isinstance(val, str):
@@ -84,34 +106,60 @@ def _load_sheet_pil_image(sheet: dict, target_w: int = 1400, target_h: int = 900
                 return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
             except Exception:
                 continue
-        resolved = _resolve_upload_path(val)
-        if resolved and resolved.suffix.lower() in image_exts:
+        raw_bytes, ext = _load_bytes_from_source(val)
+        if raw_bytes and ext in image_exts:
             try:
-                return Image.open(resolved).convert("RGB")
+                return Image.open(io.BytesIO(raw_bytes)).convert("RGB")
             except Exception:
                 continue
 
-    # 2. Render actual uploaded PDF blueprint page via pypdfium2
+    # 2. Render actual uploaded PDF blueprint page (pypdfium2 or pypdf embedded raster fallback)
     for candidate_key in ("file_path", "pdf_url", "image_url"):
         val = sheet.get(candidate_key)
         if not val or not isinstance(val, str):
             continue
-        resolved = _resolve_upload_path(val)
-        if resolved and resolved.suffix.lower() == ".pdf":
-            try:
-                import pypdfium2 as pdfium
-                pdf_doc = pdfium.PdfDocument(str(resolved))
-                page_idx = int(sheet.get("page_index") or 0)
-                page_idx = max(0, min(page_idx, len(pdf_doc) - 1))
-                page = pdf_doc[page_idx]
-                pw, ph = page.get_size()
-                scale = max(1.5, min(3.0, 1600.0 / max(1.0, float(pw))))
-                bitmap = page.render(scale=scale)
-                pil_img = bitmap.to_pil().convert("RGB")
-                pdf_doc.close()
-                return pil_img
-            except Exception:
-                continue
+        raw_bytes, ext = _load_bytes_from_source(val)
+        if not raw_bytes:
+            continue
+        if ext != ".pdf" and not raw_bytes.startswith(b"%PDF"):
+            continue
+        page_idx = int(sheet.get("page_index") or 0)
+
+        try:
+            import pypdfium2 as pdfium
+            pdf_doc = pdfium.PdfDocument(raw_bytes)
+            idx = max(0, min(page_idx, len(pdf_doc) - 1))
+            page = pdf_doc[idx]
+            pw, ph = page.get_size()
+            scale = max(1.5, min(3.0, 1600.0 / max(1.0, float(pw))))
+            bitmap = page.render(scale=scale)
+            pil_img = bitmap.to_pil().convert("RGB")
+            pdf_doc.close()
+            return pil_img
+        except Exception:
+            pass
+
+        try:
+            from pypdf import PdfReader
+            reader = PdfReader(io.BytesIO(raw_bytes))
+            if len(reader.pages) > 0:
+                idx = max(0, min(page_idx, len(reader.pages) - 1))
+                page = reader.pages[idx]
+                best_img = None
+                best_area = 0
+                for im in page.images:
+                    try:
+                        decoded = Image.open(io.BytesIO(im.data)).convert("RGB")
+                        area = decoded.width * decoded.height
+                        if area > best_area:
+                            best_area = area
+                            best_img = decoded
+                    except Exception:
+                        continue
+                if best_img is not None:
+                    return best_img
+        except Exception:
+            continue
 
     # 2. Fallback: crisp architectural drafting grid matching BlueprintViewer
     img = Image.new("RGB", (target_w, target_h), (255, 255, 255))
