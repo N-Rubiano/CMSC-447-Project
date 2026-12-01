@@ -149,24 +149,6 @@ export default function BlueprintViewer({
       onToolConsumed?.();
     }
   }, [requestedTool, onToolConsumed]);
-
-  useEffect(() => {
-    const onKeyDown = (e) => {
-      const tag = e.target?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.key === 'Escape' && (activeTool === 'dropPin' || activeTool === 'measure')) {
-        setActiveTool('select');
-      } else if (e.key === '=' || e.key === '+') {
-        zoomAtClientPoint(1.25);
-      } else if (e.key === '-') {
-        zoomAtClientPoint(0.8);
-      } else if (e.key === '0') {
-        handleFitToSheet();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTool, zoomAtClientPoint, handleFitToSheet]);
   const [showLayersMenu, setShowLayersMenu] = useState(false);
   const [layers, setLayers] = useState({ pins: true, grid: true, rooms: true, dimensions: true });
 
@@ -252,6 +234,24 @@ export default function BlueprintViewer({
       return nextZoom;
     });
   }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'Escape' && (activeTool === 'dropPin' || activeTool === 'measure')) {
+        setActiveTool('select');
+      } else if (e.key === '=' || e.key === '+') {
+        zoomAtClientPoint(1.25);
+      } else if (e.key === '-') {
+        zoomAtClientPoint(0.8);
+      } else if (e.key === '0') {
+        handleFitToSheet();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTool, zoomAtClientPoint, handleFitToSheet]);
 
   // Mouse wheel zoom (ignore scrolling inside drawer, backdrop, or HUD overlays)
   const handleWheel = (e) => {
