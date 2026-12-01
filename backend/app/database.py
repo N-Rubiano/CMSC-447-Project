@@ -194,6 +194,7 @@ CREATE TABLE IF NOT EXISTS pins (
     due_date TEXT, assignees TEXT DEFAULT '[]', watchers TEXT DEFAULT '[]',
     location TEXT, root_cause_detail TEXT, description_detail TEXT,
     start_date TEXT, end_date TEXT,
+    stamp_scale FLOAT DEFAULT 1.0,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW(),
     closed_at TIMESTAMPTZ
@@ -377,6 +378,7 @@ CREATE TABLE IF NOT EXISTS pins (
     location TEXT,
     root_cause_detail TEXT, description_detail TEXT,
     start_date TEXT, end_date TEXT,
+    stamp_scale REAL DEFAULT 1.0,
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now')),
     closed_at TEXT

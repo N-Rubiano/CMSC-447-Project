@@ -144,6 +144,17 @@ async def create_pin(body: dict, current_user: dict = Depends(get_current_user))
         raise HTTPException(403, "Forbidden: Cannot create punch item on unassigned project.")
 
     sheet_id = body.get("sheet_id")
+    if not sheet_id:
+        raise HTTPException(400, "sheet_id is required: please select a building and floor with an uploaded blueprint.")
+    sheet = execute_one(
+        "SELECT id, file_path, image_url, image_path FROM sheets WHERE CAST(id AS TEXT)=:sid AND CAST(project_id AS TEXT)=:pid",
+        {"sid": str(sheet_id), "pid": str(project_id)},
+    )
+    if not sheet:
+        raise HTTPException(400, "Selected building/floor does not have a valid blueprint sheet. Please upload a blueprint first.")
+    if not (sheet.get("file_path") or sheet.get("image_url") or sheet.get("image_path")):
+        raise HTTPException(400, "Blueprint file is missing for this sheet. Please upload a blueprint PDF or image first.")
+
     title = body.get("title")
     if not title:
         raise HTTPException(400, "title is required")

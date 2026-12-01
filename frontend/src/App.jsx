@@ -223,6 +223,8 @@ export default function App() {
     }
   });
   const [newPunchCoords, setNewPunchCoords] = useState(null);
+  const [pendingPunchDraft, setPendingPunchDraft] = useState(null);
+  const [reopenPunchAfterUpload, setReopenPunchAfterUpload] = useState(false);
 
   // Blueprint Upload Modal State
   const [isBlueprintUploadOpen, setIsBlueprintUploadOpen] = useState(() => {
@@ -517,7 +519,12 @@ export default function App() {
         setSelectedFloorId(firstSheet.floor_level);
       }
     }
-    setActiveModule('blueprints');
+    if (reopenPunchAfterUpload) {
+      setReopenPunchAfterUpload(false);
+      setIsNewPunchModalOpen(true);
+    } else {
+      setActiveModule('blueprints');
+    }
   };
 
   // Global ⌘K keyboard shortcut for Quick Search
@@ -927,6 +934,7 @@ export default function App() {
 
   const handleAddNewPunch = (newPunch) => {
     if (!canDropPins) return;
+    setPendingPunchDraft(null);
     // Optimistic insert with a temporary local ID
     const tempId = newPunch.id || `tmp-${Date.now()}`;
     const optimisticPin = { ...newPunch, id: tempId, is_offline_pending: true };
@@ -936,7 +944,7 @@ export default function App() {
     api.createPin({
       ...newPunch,
       project_id: activeProject?.id || 'proj-1',
-      sheet_id: activeSheet?.id || newPunch.sheetId
+      sheet_id: newPunch.sheetId || activeSheet?.id
     }).then(persistedPin => {
       if (persistedPin && persistedPin.id) {
         setPunchItems(prev => prev.map(p =>
@@ -1285,10 +1293,25 @@ export default function App() {
               onClose={() => {
                 setIsNewPunchModalOpen(false);
                 setNewPunchCoords(null);
+                setPendingPunchDraft(null);
               }}
               onSubmit={handleAddNewPunch}
               activeSheet={activeSheet}
               initialCoords={newPunchCoords}
+              sheets={sheets}
+              selectedBuildingId={selectedBuildingId}
+              selectedFloorId={selectedFloorId}
+              initialDraft={pendingPunchDraft}
+              onRequestBlueprintUpload={({ buildingId: reqBldId, floorLevel: reqFloor, draft }) => {
+                setPendingPunchDraft(draft || null);
+                setReopenPunchAfterUpload(true);
+                if (reqBldId) setSelectedBuildingId(reqBldId);
+                if (reqFloor) setSelectedFloorId(reqFloor);
+                setBlueprintModalMode('new');
+                setBlueprintTargetSheet(null);
+                setIsNewPunchModalOpen(false);
+                setIsBlueprintUploadOpen(true);
+              }}
             />
           </Suspense>
         )}
@@ -1309,7 +1332,13 @@ export default function App() {
                   : (activeBuilding?.name || '')
               }
               initialFloorLevel={selectedFloorId || activeFloor?.name || ''}
-              onClose={() => setIsBlueprintUploadOpen(false)}
+              onClose={() => {
+                setIsBlueprintUploadOpen(false);
+                if (reopenPunchAfterUpload) {
+                  setReopenPunchAfterUpload(false);
+                  setIsNewPunchModalOpen(true);
+                }
+              }}
               onUploaded={handleSheetsUploaded}
             />
           </Suspense>
