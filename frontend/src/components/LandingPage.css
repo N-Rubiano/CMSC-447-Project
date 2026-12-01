@@ -355,6 +355,7 @@
 .btn-secondary:hover {
   background-color: #F2EFE9;
   border-color: #C4BAA8;
+  transform: translateY(-1px);
 }
 
 .btn-secondary:active {
@@ -375,18 +376,32 @@
 
 /* ── Hero Section (B5) ───────────────────────────────────────────────── */
 .lp-hero {
+  position: relative;
   padding-top: 112px;
   padding-bottom: var(--lp-spacing-700);
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
+}
+
+.lp-hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
   background-image:
-    linear-gradient(to right, rgba(220, 213, 200, 0.25) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(220, 213, 200, 0.25) 1px, transparent 1px);
+    linear-gradient(to right, rgba(220, 213, 200, 0.28) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(220, 213, 200, 0.28) 1px, transparent 1px);
   background-size: 48px 48px;
-  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 72%, rgba(0, 0, 0, 0) 100%);
-  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 72%, rgba(0, 0, 0, 0) 100%);
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 62%, rgba(0, 0, 0, 0) 100%);
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 62%, rgba(0, 0, 0, 0) 100%);
+}
+
+.lp-hero > .lp-container {
+  position: relative;
+  z-index: 1;
 }
 
 .lp-hero__title {
@@ -774,29 +789,36 @@
   opacity: 0.55;
 }
 
-/* ── Outcome-Driven Benefits (A2, B1, B2, B3) ───────────────────────── */
-.lp-benefits-grid {
+/* ── Architectural Spec Sheet (Capabilities) ─────────────────────────── */
+.lp-spec-sheet {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: var(--lp-spacing-300);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--border, #DCD5C8);
+  border: 1px solid var(--border, #DCD5C8);
+  border-radius: 12px;
+  overflow: hidden;
   margin-top: var(--lp-spacing-400);
+  box-shadow: 0 8px 24px -8px rgba(24, 24, 27, 0.06);
 }
 
-.lp-benefit-card {
+.lp-spec-cell {
   background: #FFFFFF;
-  border: 1px solid var(--border, #DCD5C8);
-  border-radius: 10px;
   padding: var(--lp-spacing-400);
   display: flex;
   flex-direction: column;
   gap: var(--lp-spacing-100);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
-  transition: transform 200ms var(--lp-ease-base), border-color 200ms ease, box-shadow 200ms ease;
+  transition: background-color 200ms var(--lp-ease-base);
 }
-.lp-benefit-card:hover {
-  transform: translateY(-2px);
-  border-color: #C4BAA8;
-  box-shadow: 0 10px 24px rgba(24, 24, 27, 0.06);
+
+.lp-spec-cell:hover {
+  background: #FCFAF6;
+}
+
+@media (max-width: 768px) {
+  .lp-spec-sheet {
+    grid-template-columns: 1fr;
+  }
 }
 
 .lp-benefit-card__icon {

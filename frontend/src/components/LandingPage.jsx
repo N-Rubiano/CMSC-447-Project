@@ -309,7 +309,7 @@ export default function LandingPage({ onLaunchWorkspace, onOpenLogin, onLegalPag
         <section className="lp-hero">
           <div className="lp-container">
             <h1 className="heading-1 lp-hero__title">
-              Defect tracking anchored to architectural drawings for construction teams
+              Punch lists anchored to your architectural drawings
             </h1>
 
             <p className="body-1 lp-hero__subtitle">
@@ -417,20 +417,20 @@ export default function LandingPage({ onLaunchWorkspace, onOpenLogin, onLegalPag
               </h2>
             </div>
 
-            <div className="lp-benefits-grid">
-              <div className="lp-benefit-card">
+            <div className="lp-spec-sheet">
+              <div className="lp-spec-cell">
                 <div className="lp-benefit-card__icon">
-                  <MapPin size={22} />
+                  <MapPin size={20} />
                 </div>
                 <h3 className="title-1">Zero coordinate drift</h3>
                 <p className="body-3" style={{ color: '#52525B' }}>
-                  Pins lock to vector drawing coordinates instead of screen pixels, ensuring markups stay exact regardless of zoom level or tablet display density.
+                  Pins lock to vector drawing coordinates instead of screen pixels, ensuring markups stay exact regardless of zoom level or display density.
                 </p>
               </div>
 
-              <div className="lp-benefit-card">
+              <div className="lp-spec-cell">
                 <div className="lp-benefit-card__icon">
-                  <ShieldCheck size={22} />
+                  <ShieldCheck size={20} />
                 </div>
                 <h3 className="title-1">Enforced closeout authority</h3>
                 <p className="body-3" style={{ color: '#52525B' }}>
@@ -438,23 +438,23 @@ export default function LandingPage({ onLaunchWorkspace, onOpenLogin, onLegalPag
                 </p>
               </div>
 
-              <div className="lp-benefit-card">
+              <div className="lp-spec-cell">
                 <div className="lp-benefit-card__icon">
-                  <Zap size={22} />
+                  <Zap size={20} />
                 </div>
-                <h3 className="title-1">Subsecond field synchronization</h3>
+                <h3 className="title-1">Real-time field synchronization</h3>
                 <p className="body-3" style={{ color: '#52525B' }}>
-                  WebSocket broadcasting updates every mobile tablet across trailers, catwalks, and basements without manual browser refresh.
+                  Shared project state updates across field tablets, trailers, and facility offices without manual browser refresh.
                 </p>
               </div>
 
-              <div className="lp-benefit-card">
+              <div className="lp-spec-cell">
                 <div className="lp-benefit-card__icon">
-                  <WifiOff size={22} />
+                  <WifiOff size={20} />
                 </div>
                 <h3 className="title-1">Offline resilience in concrete cores</h3>
                 <p className="body-3" style={{ color: '#52525B' }}>
-                  IndexedDB storage caches complete drawing packages and queues local changes until cellular connectivity resumes.
+                  IndexedDB storage caches drawing packages and queues local changes until cellular connectivity resumes.
                 </p>
               </div>
             </div>
