@@ -11,6 +11,7 @@ routers/sheets.py — Blueprint sheet management:
   GET  /api/sheet-versions/:id/pdf
 """
 import json
+import logging
 import uuid
 import os
 import urllib.request
@@ -28,6 +29,7 @@ from ..permissions import can_user_access_project
 from ..sio import sio
 from ..config import settings as cfg
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["sheets"])
 
 try:
@@ -44,7 +46,14 @@ def _upload_to_supabase_storage(content: bytes, filename: str, content_type: str
     """Upload blueprint bytes to Supabase Storage public 'blueprints' bucket; return public URL or None."""
     base_url = (cfg.SUPABASE_URL or "").strip().rstrip("/")
     service_key = (cfg.SUPABASE_SERVICE_ROLE_KEY or "").strip()
+    is_vercel = bool(os.getenv("VERCEL"))
     if not base_url or not service_key:
+        logger.warning("Supabase Storage skipped: SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is missing")
+        if is_vercel:
+            raise HTTPException(
+                500,
+                "Blueprint storage is not configured (missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY).",
+            )
         return None
 
     bucket = "blueprints"
@@ -61,10 +70,14 @@ def _upload_to_supabase_storage(content: bytes, filename: str, content_type: str
         with urllib.request.urlopen(req, timeout=15) as resp:
             return resp.status in (200, 201)
 
+    err_detail = "unexpected storage response"
     try:
         if _put():
             return f"{base_url}/storage/v1/object/public/{bucket}/{filename}"
     except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")[:300]
+        err_detail = f"HTTP {exc.code}: {body}"
+        logger.error("Supabase Storage upload failed for %s: %s", filename, err_detail)
         if exc.code in (400, 404):
             try:
                 bucket_req = urllib.request.Request(
@@ -80,10 +93,19 @@ def _upload_to_supabase_storage(content: bytes, filename: str, content_type: str
                 urllib.request.urlopen(bucket_req, timeout=10).read()
                 if _put():
                     return f"{base_url}/storage/v1/object/public/{bucket}/{filename}"
-            except Exception:
-                return None
-    except Exception:
-        return None
+            except urllib.error.HTTPError as retry_exc:
+                retry_body = retry_exc.read().decode("utf-8", errors="replace")[:300]
+                err_detail = f"HTTP {retry_exc.code}: {retry_body}"
+                logger.error("Supabase Storage bucket create/retry failed for %s: %s", filename, err_detail)
+            except Exception as retry_exc:
+                err_detail = str(retry_exc)
+                logger.error("Supabase Storage bucket create/retry failed for %s: %s", filename, err_detail)
+    except Exception as exc:
+        err_detail = str(exc)
+        logger.error("Supabase Storage upload error for %s: %s", filename, err_detail)
+
+    if is_vercel:
+        raise HTTPException(502, f"Failed to persist blueprint to Supabase Storage ({err_detail}).")
     return None
 
 
