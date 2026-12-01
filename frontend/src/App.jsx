@@ -1205,6 +1205,21 @@ export default function App() {
             setSelectedPinId(null);
           }
         }}
+        onBrandClick={() => {
+          setSelectedBuildingId(null);
+          setSelectedFloorId(null);
+          setSelectedPinId(null);
+          setActiveSheet(sheets[0] || null);
+          setIsNewPunchModalOpen(false);
+          setIsBlueprintUploadOpen(false);
+          setIsExportModalOpen(false);
+          setIsQuickSearchOpen(false);
+          if (isDemoMode) {
+            handleLogout();
+          } else {
+            setActiveModule('dashboard');
+          }
+        }}
         projects={filteredProjects}
         activeProject={activeProject}
         onSelectProject={handleSelectProject}
