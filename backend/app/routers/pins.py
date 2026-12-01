@@ -180,15 +180,16 @@ async def create_pin(body: dict, current_user: dict = Depends(get_current_user))
 
     execute_write(
         """INSERT INTO pins (id,sheet_id,project_id,item_number,title,description,status,priority,
-           discipline,x_pct,y_pct,room_location,due_date,assigned_to_user_id,assigned_to_company,
+           discipline,x_pct,y_pct,grid_location,room_location,due_date,assigned_to_user_id,assigned_to_company,
            created_by_user_id,assigned_contractor_id,assigned_subcontractor_id,root_cause,stamp_initials,
            stamp_scale,created_at,updated_at)
-           VALUES (:id,:sid,:pid,:num,:title,:desc,:status,:prio,:disc,:x,:y,:room,:due,:uid,:company,
+           VALUES (:id,:sid,:pid,:num,:title,:desc,:status,:prio,:disc,:x,:y,:grid,:room,:due,:uid,:company,
            :created_by,:cid,:scid,:root,:stamp,:scale,:now,:now)""",
         dict(id=pin_id, sid=sheet_id, pid=project_id, num=item_number, title=title,
              desc=body.get("description", ""), status=body.get("status", "open"),
              prio=body.get("priority", "medium"), disc=body.get("discipline", "architectural"),
              x=body.get("x_pct", 0.5), y=body.get("y_pct", 0.5),
+             grid=body.get("grid_location") or body.get("gridLocation"),
              room=body.get("room_location") or body.get("room"), due=body.get("due_date") or body.get("dueDate"),
              uid=assigned_to_user_id, company=company_name, created_by=user.get("id"),
              cid=assigned_contractor_id, scid=assigned_subcontractor_id,
@@ -290,10 +291,12 @@ async def update_pin(pin_id: str, body: dict, current_user: dict = Depends(get_c
 
     if "due_date" not in body and "dueDate" in body:
         body["due_date"] = body["dueDate"]
+    if "grid_location" not in body and "gridLocation" in body:
+        body["grid_location"] = body["gridLocation"]
     if current_user.get("role") == "sub_contractor":
         allowed = ["status", "root_cause"]
     else:
-        allowed = ["title", "description", "status", "priority", "discipline", "x_pct", "y_pct",
+        allowed = ["title", "description", "status", "priority", "discipline", "x_pct", "y_pct", "grid_location",
                    "room_location", "due_date", "assigned_to_user_id", "assigned_to_company",
                    "assigned_contractor_id", "assigned_subcontractor_id", "root_cause", "stamp_initials", "stamp_scale"]
 

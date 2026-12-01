@@ -932,44 +932,48 @@ export default function App() {
     setIsNewPunchModalOpen(true);
   };
 
-  const handleAddNewPunch = (newPunch) => {
+  const handleAddNewPunch = async (newPunch) => {
     if (!canDropPins) return;
-    setPendingPunchDraft(null);
-    // Optimistic insert with a temporary local ID
-    const tempId = newPunch.id || `tmp-${Date.now()}`;
-    const optimisticPin = { ...newPunch, id: tempId, is_offline_pending: true };
-    setPunchItems(prev => [optimisticPin, ...prev]);
-    setSelectedPinId(tempId);
+    const projectId = activeProject?.id || 'proj-1';
+    const targetSheetId = newPunch.sheetId || activeSheet?.id;
 
-    api.createPin({
+    const persistedPin = await api.createPin({
       ...newPunch,
-      project_id: activeProject?.id || 'proj-1',
-      sheet_id: newPunch.sheetId || activeSheet?.id
-    }).then(persistedPin => {
-      if (persistedPin && persistedPin.id) {
-        setPunchItems(prev => prev.map(p =>
-          p.id === tempId ? { ...p, ...persistedPin, is_offline_pending: false } : p
-        ));
-        setSelectedPinId(persistedPin.id);
-      }
-    }).catch(err => {
-      console.warn('Could not persist new punch to DB:', err);
-      // Roll back optimistic pin if server rejected or offline storage failed
-      setPunchItems(prev => prev.filter(p => p.id !== tempId));
-      setSelectedPinId(prev => (prev === tempId ? null : prev));
+      project_id: projectId,
+      sheet_id: targetSheetId,
+      grid_location: newPunch.gridLocation || newPunch.grid_location || null,
     });
+
+    const savedPin = {
+      ...newPunch,
+      ...persistedPin,
+      sheetId: persistedPin?.sheet_id || targetSheetId,
+      gridLocation: persistedPin?.grid_location || newPunch.gridLocation,
+      is_offline_pending: false,
+    };
+
+    setPendingPunchDraft(null);
+    setPunchItems(prev => [savedPin, ...prev.filter(p => p.id !== savedPin.id)]);
+    setSelectedPinId(savedPin.id);
+    setSheets(prev =>
+      prev.map(s =>
+        s.id === targetSheetId ? { ...s, pin_count: Number(s.pin_count || 0) + 1 } : s
+      )
+    );
 
     addAuditLog({
       category: 'Assignments',
       action: 'Punch Assigned',
-      details: `Punch item "${newPunch.title || newPunch.id}" assigned to ${newPunch.assignee || newPunch.trade || 'sub-contractor'}`,
-      target: newPunch.item_number || newPunch.id,
+      details: `Punch item "${savedPin.title || savedPin.id}" assigned to ${savedPin.assignee || savedPin.trade || 'sub-contractor'}`,
+      target: savedPin.item_number || savedPin.id,
       actor: currentUser?.name || 'Field Inspector',
       role: currentUser?.role || 'Inspector',
       company: currentUser?.company || 'Apex Construction GC',
       projectId: activeProject?.id,
-      pinId: newPunch.id
+      pinId: savedPin.id
     });
+
+    return savedPin;
   };
 
   // Navigate directly to Blueprint sheet & pin
@@ -1311,6 +1315,16 @@ export default function App() {
                 setBlueprintTargetSheet(null);
                 setIsNewPunchModalOpen(false);
                 setIsBlueprintUploadOpen(true);
+              }}
+              onPickCoordsOnFullViewer={({ sheet, draft }) => {
+                setPendingPunchDraft(draft || null);
+                if (sheet) {
+                  setActiveSheet(sheet);
+                  if (sheet.building_id) setSelectedBuildingId(sheet.building_id);
+                  if (sheet.floor_level) setSelectedFloorId(sheet.floor_level);
+                }
+                setIsNewPunchModalOpen(false);
+                setActiveModule('blueprints');
               }}
             />
           </Suspense>

@@ -28,6 +28,7 @@ import {
 import { TRADES } from '../data/mockData';
 import { hasCapability } from '../data/rbac';
 import { renderPdfToCanvas } from '../services/pdfRenderer';
+import { computeGridLocation } from '../utils/blueprintCoords';
 
 const DISCIPLINE_TO_TRADE = {
   architectural: 'AC',
@@ -289,13 +290,7 @@ export default function BlueprintViewer({
 
     const xPct = Math.min(Math.max((mouseX / sheetW) * 100, 0), 100).toFixed(1);
     const yPct = Math.min(Math.max((mouseY / sheetH) * 100, 0), 100).toFixed(1);
-
-    // Compute CAD grid column and row
-    const cols = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
-    const rows = ['1', '2', '3', '4', '5', '6'];
-    const colIdx = Math.min(Math.floor((mouseX / sheetW) * cols.length), cols.length - 1);
-    const rowIdx = Math.min(Math.floor((mouseY / sheetH) * rows.length), rows.length - 1);
-    const gridRef = `${cols[Math.max(colIdx, 0)]}-${rows[Math.max(rowIdx, 0)]}`;
+    const gridRef = computeGridLocation(xPct, yPct);
 
     setCursorCoords({ x_pct: xPct, y_pct: yPct, grid: gridRef });
 

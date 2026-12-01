@@ -195,6 +195,7 @@ CREATE TABLE IF NOT EXISTS pins (
     location TEXT, root_cause_detail TEXT, description_detail TEXT,
     start_date TEXT, end_date TEXT,
     stamp_scale FLOAT DEFAULT 1.0,
+    grid_location TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW(),
     closed_at TIMESTAMPTZ
@@ -379,6 +380,7 @@ CREATE TABLE IF NOT EXISTS pins (
     root_cause_detail TEXT, description_detail TEXT,
     start_date TEXT, end_date TEXT,
     stamp_scale REAL DEFAULT 1.0,
+    grid_location TEXT,
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now')),
     closed_at TEXT
@@ -497,6 +499,7 @@ def _run_migrations(conn):
             "ALTER TABLE pins ADD COLUMN IF NOT EXISTS start_date TEXT",
             "ALTER TABLE pins ADD COLUMN IF NOT EXISTS end_date TEXT",
             "ALTER TABLE pins ADD COLUMN IF NOT EXISTS stamp_scale FLOAT DEFAULT 1.0",
+            "ALTER TABLE pins ADD COLUMN IF NOT EXISTS grid_location TEXT",
             "ALTER TABLE pin_photos ADD COLUMN IF NOT EXISTS type TEXT DEFAULT 'issue'",
             "ALTER TABLE pin_photos ADD COLUMN IF NOT EXISTS uploaded_by_id TEXT",
             "ALTER TABLE pin_photos ADD COLUMN IF NOT EXISTS thumbnail_url TEXT",

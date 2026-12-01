@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { X, MapPin, AlertTriangle, Upload, CheckCircle2 } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { X, MapPin, AlertTriangle, Upload, CheckCircle2, Crosshair, Maximize2 } from 'lucide-react';
 import { TRADES, TRADE_PARTNERS } from '../data/mockData';
 import {
   umbcBuildings,
@@ -7,6 +7,8 @@ import {
   getFloorsForBuilding,
   sheetMatchesBuildingAndFloor,
 } from '../data/umbcBuildings';
+import { renderPdfToCanvas, drawCadArchitecturalPlan } from '../services/pdfRenderer';
+import { computeGridLocation } from '../utils/blueprintCoords';
 import { api } from '../services/api';
 
 export default function NewPunchModal({
@@ -19,6 +21,7 @@ export default function NewPunchModal({
   selectedBuildingId = '',
   selectedFloorId = '',
   onRequestBlueprintUpload,
+  onPickCoordsOnFullViewer,
   initialDraft = null,
 }) {
   const defaultDeadline = () => new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
@@ -37,10 +40,19 @@ export default function NewPunchModal({
   const [floorLevel, setFloorLevel] = useState(
     () => initialDraft?.floorLevel || activeSheet?.floor_level || selectedFloorId || ''
   );
-  const [selectedSheetId, setSelectedSheetId] = useState(() => activeSheet?.id || '');
+  const [selectedSheetId, setSelectedSheetId] = useState(() => initialDraft?.selectedSheetId || activeSheet?.id || '');
+  const [pinCoords, setPinCoords] = useState(() => initialCoords || initialDraft?.pinCoords || null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const pickerCanvasRef = useRef(null);
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const [pdfFailed, setPdfFailed] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
+    setSubmitError('');
+    setIsSubmitting(false);
     if (initialDraft) {
       setTrade(initialDraft.trade || 'AC');
       setTitle(initialDraft.title || '');
@@ -51,6 +63,8 @@ export default function NewPunchModal({
       setSelectedPartnerId(initialDraft.selectedPartnerId || '');
       setBuildingId(initialDraft.buildingId || '');
       setFloorLevel(initialDraft.floorLevel || '');
+      setSelectedSheetId(initialDraft.selectedSheetId || '');
+      setPinCoords(initialCoords || initialDraft.pinCoords || null);
     } else {
       const initBld = activeSheet?.building_id || selectedBuildingId || '';
       const initFloors = initBld ? getFloorsForBuilding(initBld) : [];
@@ -58,8 +72,9 @@ export default function NewPunchModal({
       setBuildingId(initBld);
       setFloorLevel(initFloor);
       setSelectedSheetId(activeSheet?.id || '');
+      setPinCoords(initialCoords || null);
     }
-  }, [isOpen, initialDraft, activeSheet, selectedBuildingId, selectedFloorId]);
+  }, [isOpen, initialDraft, initialCoords, activeSheet, selectedBuildingId, selectedFloorId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -136,15 +151,82 @@ export default function NewPunchModal({
     return matchingSheets.find((s) => s.id === selectedSheetId) || matchingSheets[0];
   }, [matchingSheets, selectedSheetId]);
 
+  const matchedPdfUrl = useMemo(() => {
+    if (!matchedSheet) return null;
+    if (matchedSheet.pdf_url) return matchedSheet.pdf_url;
+    if (matchedSheet.file_path && !matchedSheet.image_url) return `/api/sheets/${matchedSheet.id}/pdf`;
+    if (typeof matchedSheet.image_url === 'string' && matchedSheet.image_url.endsWith('.pdf')) {
+      return matchedSheet.image_url;
+    }
+    return null;
+  }, [matchedSheet]);
+
+  const hasImageUrl = Boolean(
+    matchedSheet?.image_url &&
+    !(typeof matchedSheet.image_url === 'string' && matchedSheet.image_url.endsWith('.pdf'))
+  );
+
+  useEffect(() => {
+    setImgFailed(false);
+    setPdfFailed(false);
+    if (!isOpen || !matchedSheet || hasImageUrl || !matchedPdfUrl) {
+      setPdfLoading(false);
+      return;
+    }
+    let active = true;
+    const canvas = pickerCanvasRef.current;
+    if (!canvas) return;
+    setPdfLoading(true);
+
+    renderPdfToCanvas(matchedPdfUrl, matchedSheet.page_index || 0, canvas, 1.5)
+      .then((res) => {
+        if (!active) return;
+        setPdfLoading(false);
+        if (!res?.success) {
+          setPdfFailed(true);
+          canvas.width = 1200;
+          canvas.height = 800;
+          drawCadArchitecturalPlan(canvas, matchedSheet, { name: selectedBuildingObj?.name || matchedSheet.building_name });
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setPdfLoading(false);
+        setPdfFailed(true);
+        canvas.width = 1200;
+        canvas.height = 800;
+        drawCadArchitecturalPlan(canvas, matchedSheet, { name: selectedBuildingObj?.name || matchedSheet.building_name });
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isOpen, matchedSheet, hasImageUrl, matchedPdfUrl, selectedBuildingObj]);
+
   if (!isOpen) return null;
 
   const currentPartner = partners.find((p) => p.id === selectedPartnerId) || null;
+
+  const buildDraftPayload = () => ({
+    trade,
+    title,
+    description,
+    priority,
+    room,
+    deadline,
+    selectedPartnerId,
+    buildingId,
+    floorLevel,
+    selectedSheetId: matchedSheet?.id || selectedSheetId || '',
+    pinCoords,
+  });
 
   const handleBuildingChange = (nextBuildingId) => {
     setBuildingId(nextBuildingId);
     const floors = nextBuildingId ? getFloorsForBuilding(nextBuildingId) : [];
     setFloorLevel((prev) => (floors.includes(prev) ? prev : floors[0] || ''));
     setSelectedSheetId('');
+    setPinCoords(null);
   };
 
   const handleTriggerBlueprintUpload = () => {
@@ -153,23 +235,32 @@ export default function NewPunchModal({
       buildingId,
       buildingName: selectedBuildingObj?.name || '',
       floorLevel,
-      draft: {
-        trade,
-        title,
-        description,
-        priority,
-        room,
-        deadline,
-        selectedPartnerId,
-        buildingId,
-        floorLevel,
-      },
+      draft: buildDraftPayload(),
     });
   };
 
-  const handleSubmit = (e) => {
+  const handlePickOnFullViewer = () => {
+    if (!onPickCoordsOnFullViewer || !matchedSheet) return;
+    onPickCoordsOnFullViewer({
+      sheet: matchedSheet,
+      draft: buildDraftPayload(),
+    });
+  };
+
+  const handleBlueprintClick = (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const xPct = parseFloat(Math.min(Math.max(((e.clientX - rect.left) / rect.width) * 100, 0), 100).toFixed(1));
+    const yPct = parseFloat(Math.min(Math.max(((e.clientY - rect.top) / rect.height) * 100, 0), 100).toFixed(1));
+    const gridLocation = computeGridLocation(xPct, yPct);
+    setPinCoords({ x_pct: xPct, y_pct: yPct, gridLocation });
+  };
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!title.trim() || !matchedSheet) return;
+    if (!title.trim() || !matchedSheet || !pinCoords || isSubmitting) return;
+    setSubmitError('');
+    setIsSubmitting(true);
 
     const tr = TRADES[trade] || TRADES.AC;
     const resolvedRoom = room.trim() || floorLevel || matchedSheet.floor_level || 'Site';
@@ -190,9 +281,9 @@ export default function NewPunchModal({
       stamp_initials: trade,
       priority,
       status: 'Open',
-      x_pct: initialCoords?.x_pct ?? 48.0,
-      y_pct: initialCoords?.y_pct ?? 48.0,
-      gridLocation: initialCoords?.gridLocation || 'D-3',
+      x_pct: pinCoords.x_pct,
+      y_pct: pinCoords.y_pct,
+      gridLocation: pinCoords.gridLocation || computeGridLocation(pinCoords.x_pct, pinCoords.y_pct),
       room: resolvedRoom,
       room_location: resolvedRoom,
       assignee: assigneeName,
@@ -211,12 +302,19 @@ export default function NewPunchModal({
       ]
     };
 
-    onSubmit(newPunch);
-    onClose();
-    setTitle('');
-    setDescription('');
-    setRoom('');
-    setDeadline(defaultDeadline());
+    try {
+      await onSubmit(newPunch);
+      onClose();
+      setTitle('');
+      setDescription('');
+      setRoom('');
+      setPinCoords(null);
+      setDeadline(defaultDeadline());
+    } catch (err) {
+      setSubmitError(err?.message || 'Could not save punch item to the database. Please try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const sheetContextLabel = [
@@ -235,7 +333,7 @@ export default function NewPunchModal({
         if (e.key === 'Escape') onClose();
       }}
     >
-      <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 540, padding: 24 }}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 620, maxHeight: '90vh', overflowY: 'auto', padding: 24 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <div style={{ width: 34, height: 34, borderRadius: 8, backgroundColor: 'var(--amber-light)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--amber)' }}>
@@ -244,7 +342,7 @@ export default function NewPunchModal({
             <div>
               <h3 style={{ fontSize: 18, fontWeight: 700, color: 'var(--ink)' }}>New Punch Item</h3>
               <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                {sheetContextLabel} • Grid {initialCoords?.gridLocation || 'D-3'} (X {initialCoords?.x_pct ?? 48.0}% · Y {initialCoords?.y_pct ?? 48.0}%)
+                {sheetContextLabel} • {pinCoords ? `Grid ${pinCoords.gridLocation} (X ${pinCoords.x_pct}% · Y ${pinCoords.y_pct}%)` : 'Click blueprint to place pin'}
               </div>
             </div>
           </div>
@@ -372,6 +470,7 @@ export default function NewPunchModal({
                 onChange={(e) => {
                   setFloorLevel(e.target.value);
                   setSelectedSheetId('');
+                  setPinCoords(null);
                 }}
                 className="select-field"
               >
@@ -411,7 +510,10 @@ export default function NewPunchModal({
                   <select
                     aria-label="Blueprint sheet"
                     value={matchedSheet.id}
-                    onChange={(e) => setSelectedSheetId(e.target.value)}
+                    onChange={(e) => {
+                      setSelectedSheetId(e.target.value);
+                      setPinCoords(null);
+                    }}
                     className="select-field"
                     style={{ fontSize: 12, padding: '6px 10px' }}
                   >
@@ -422,6 +524,168 @@ export default function NewPunchModal({
                     ))}
                   </select>
                 )}
+
+                {/* Interactive Blueprint Pin Placement Picker */}
+                <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+                    <span style={{ fontWeight: 700, color: '#064E3B', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Crosshair size={13} aria-hidden="true" />
+                      Pin Location on Blueprint <span className="required-asterisk" aria-hidden="true">*</span>
+                    </span>
+                    {pinCoords ? (
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+                        Grid {pinCoords.gridLocation} · X {pinCoords.x_pct}% · Y {pinCoords.y_pct}%
+                        <button
+                          type="button"
+                          onClick={() => setPinCoords(null)}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            color: '#B45309',
+                            cursor: 'pointer',
+                            fontWeight: 700,
+                            padding: 0,
+                            fontSize: 11,
+                          }}
+                        >
+                          Clear
+                        </button>
+                      </span>
+                    ) : (
+                      <span style={{ color: '#B45309', fontWeight: 600 }}>
+                        Click anywhere on the blueprint to drop pin
+                      </span>
+                    )}
+                  </div>
+
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Click on blueprint to place punch pin"
+                    onClick={handleBlueprintClick}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        if (!pinCoords) {
+                          setPinCoords({ x_pct: 50.0, y_pct: 50.0, gridLocation: computeGridLocation(50, 50) });
+                        }
+                      }
+                    }}
+                    style={{
+                      position: 'relative',
+                      width: '100%',
+                      maxHeight: 240,
+                      overflow: 'hidden',
+                      borderRadius: 6,
+                      border: pinCoords ? '2px solid #059669' : '2px dashed #D97706',
+                      backgroundColor: '#FFFFFF',
+                      cursor: 'crosshair',
+                    }}
+                  >
+                    {hasImageUrl && !imgFailed ? (
+                      <img
+                        src={matchedSheet.image_url}
+                        alt={matchedSheet.name || 'Assigned blueprint'}
+                        onError={() => setImgFailed(true)}
+                        style={{ width: '100%', maxHeight: 240, objectFit: 'contain', display: 'block', userSelect: 'none' }}
+                      />
+                    ) : (
+                      <canvas
+                        ref={pickerCanvasRef}
+                        style={{ width: '100%', maxHeight: 240, objectFit: 'contain', display: 'block' }}
+                      />
+                    )}
+
+                    {pdfLoading && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          inset: 0,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          backgroundColor: 'rgba(255,255,255,0.8)',
+                          fontSize: 12,
+                          fontWeight: 600,
+                          color: '#374151',
+                        }}
+                      >
+                        Rendering blueprint PDF...
+                      </div>
+                    )}
+
+                    {pinCoords && (
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          position: 'absolute',
+                          left: `${pinCoords.x_pct}%`,
+                          top: `${pinCoords.y_pct}%`,
+                          transform: 'translate(-50%, -100%)',
+                          pointerEvents: 'none',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'center',
+                        }}
+                      >
+                        <div
+                          style={{
+                            minWidth: 26,
+                            height: 26,
+                            padding: '0 6px',
+                            borderRadius: '999px',
+                            backgroundColor: (TRADES[trade] || TRADES.AC).color,
+                            color: '#FFFFFF',
+                            fontSize: 10,
+                            fontWeight: 800,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            border: '2px solid #FFFFFF',
+                            boxShadow: '0 2px 8px rgba(0,0,0,0.35)',
+                          }}
+                        >
+                          {trade}
+                        </div>
+                        <div
+                          style={{
+                            width: 0,
+                            height: 0,
+                            borderLeft: '5px solid transparent',
+                            borderRight: '5px solid transparent',
+                            borderTop: `7px solid ${(TRADES[trade] || TRADES.AC).color}`,
+                            marginTop: -1,
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {onPickCoordsOnFullViewer && (
+                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        onClick={handlePickOnFullViewer}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          color: '#065F46',
+                          cursor: 'pointer',
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          padding: 0,
+                          textDecoration: 'underline',
+                        }}
+                      >
+                        <Maximize2 size={12} aria-hidden="true" />
+                        Open in Full-Screen Blueprint Viewer to Pick
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             ) : (
               <div
@@ -512,18 +776,41 @@ export default function NewPunchModal({
             />
           </div>
 
+          {submitError && (
+            <div
+              role="alert"
+              style={{
+                padding: '10px 12px',
+                borderRadius: 8,
+                backgroundColor: '#FEF2F2',
+                border: '1px solid #FCA5A5',
+                color: '#991B1B',
+                fontSize: 12.5,
+                fontWeight: 600,
+              }}
+            >
+              {submitError}
+            </div>
+          )}
+
           {/* Footer Actions */}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 8 }}>
-            <button type="button" onClick={onClose} className="btn btn-ghost">
+            <button type="button" onClick={onClose} className="btn btn-ghost" disabled={isSubmitting}>
               Cancel
             </button>
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={!matchedSheet || !title.trim()}
-              title={!matchedSheet ? 'Select a building & floor with an uploaded blueprint first' : undefined}
+              disabled={!matchedSheet || !title.trim() || !pinCoords || isSubmitting}
+              title={
+                !matchedSheet
+                  ? 'Select a building & floor with an uploaded blueprint first'
+                  : !pinCoords
+                  ? 'Click on the blueprint to place the punch pin'
+                  : undefined
+              }
             >
-              Drop Pin &amp; Assign
+              {isSubmitting ? 'Saving to Database...' : 'Drop Pin & Assign'}
             </button>
           </div>
         </form>

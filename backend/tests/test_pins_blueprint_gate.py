@@ -53,9 +53,24 @@ def test_create_pin_requires_sheet_with_blueprint(client, admin_headers, admin_u
             "title": "Hot water supply leak",
             "priority": "Critical",
             "discipline": "mechanical",
+            "x_pct": 34.5,
+            "y_pct": 62.0,
+            "grid_location": "C-4",
             "room_location": "Room 204, Men's Restroom, Sink Station 2",
         },
         headers=admin_headers,
     )
     assert res_ok.status_code == 201
-    assert res_ok.json()["sheet_id"] == valid_sheet_id
+    created = res_ok.json()
+    assert created["sheet_id"] == valid_sheet_id
+    assert created["x_pct"] == 34.5
+    assert created["y_pct"] == 62.0
+    assert created["grid_location"] == "C-4"
+
+    # 5. Verify persisted coordinates & grid_location via GET /api/pins/:id
+    res_get = client.get(f"/api/pins/{created['id']}", headers=admin_headers)
+    assert res_get.status_code == 200
+    fetched = res_get.json()
+    assert fetched["x_pct"] == 34.5
+    assert fetched["y_pct"] == 62.0
+    assert fetched["grid_location"] == "C-4"
