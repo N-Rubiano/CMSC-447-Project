@@ -596,6 +596,7 @@ export default function App() {
   // Sync active route, building/floor, sheet, and pin to URL path + history
   useEffect(() => {
     if (typeof window === 'undefined' || authInitializing || onboardingToken) return;
+    const isDemoSession = Boolean(isAuthenticated && currentUser?.isDemo) || (!isAuthenticated && publicView === 'demo');
     const isWorkspace = isAuthenticated || publicView === 'demo';
     let targetPath = '/';
     const params = new URLSearchParams();
@@ -607,8 +608,8 @@ export default function App() {
       else targetPath = '/';
     } else {
       const mod = VALID_WORKSPACE_MODULES.has(activeModule) ? activeModule : 'dashboard';
-      targetPath = publicView === 'demo' && !isAuthenticated ? `/demo` : `/${mod}`;
-      if (publicView === 'demo' && !isAuthenticated && mod !== 'dashboard') {
+      targetPath = isDemoSession ? '/demo' : `/${mod}`;
+      if (isDemoSession && mod !== 'dashboard') {
         params.set('tab', mod);
       }
       if (selectedBuildingId) params.set('building', selectedBuildingId);
@@ -638,6 +639,7 @@ export default function App() {
     authInitializing,
     onboardingToken,
     isAuthenticated,
+    currentUser?.isDemo,
     publicView,
     activeModule,
     selectedBuildingId,

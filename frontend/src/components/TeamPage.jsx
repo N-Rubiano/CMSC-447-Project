@@ -497,6 +497,8 @@ export default function TeamPage({ currentUser, projects = [] }) {
           <div style={{ position: 'relative', width: 240 }}>
             <Search size={15} color="var(--text-muted)" style={{ position: 'absolute', left: 12, top: 11, pointerEvents: 'none' }} />
             <input
+              id="team-directory-search"
+              name="teamSearch"
               type="text"
               placeholder="Search name, email, or company…"
               value={searchQuery}

@@ -493,6 +493,8 @@ function BuildingFloorSelector({
               <Search size={14} color="var(--text-muted)" aria-hidden="true" />
               <input
                 ref={searchRef}
+                id="building-search-input"
+                name="buildingSearch"
                 type="text"
                 className="sel-search__input"
                 value={query}

@@ -651,6 +651,8 @@ export default function Dashboard({
               <div className="dashboard-search-box">
                 <Search size={14} color="#78716C" className="dashboard-search-icon" />
                 <input
+                  id="dashboard-punch-filter"
+                  name="punchFilter"
                   type="text"
                   placeholder="Filter by title, trade, assignee…"
                   value={searchQuery}

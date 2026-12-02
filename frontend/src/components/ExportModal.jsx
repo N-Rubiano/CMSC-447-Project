@@ -170,6 +170,7 @@ export default function ExportModal({
               </label>
               <select
                 id="export-sheet-scope"
+                name="exportSheetScope"
                 value={selectedSheetId}
                 onChange={(e) => setSelectedSheetId(e.target.value)}
                 className="input-field export-scope-select"

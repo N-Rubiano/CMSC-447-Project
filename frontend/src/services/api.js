@@ -28,12 +28,20 @@ export const localDb = new Proxy({}, {
 
 // Socket.io singleton
 const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+const SOCKET_ORIGIN = (import.meta.env.VITE_SOCKET_URL || API_ORIGIN || '').replace(/\/$/, '');
 
 let socket = null;
 
 export function getSocket() {
+  const isVercelServerless =
+    typeof window !== 'undefined' &&
+    window.location.hostname.endsWith('.vercel.app') &&
+    !import.meta.env.VITE_SOCKET_URL;
+  if (isVercelServerless || import.meta.env.VITE_DISABLE_SOCKET === 'true') {
+    return null;
+  }
   if (!socket) {
-    socket = io(API_ORIGIN || window.location.origin, {
+    socket = io(SOCKET_ORIGIN || window.location.origin, {
       transports: ['websocket', 'polling'],
       reconnectionAttempts: 10,
       reconnectionDelay: 1000
@@ -93,43 +101,10 @@ let _meInFlightPromise = null;
 export const api = {
   // AUTH
   /**
-   * Sign in via Supabase Auth. On success, calls /api/auth/supabase-callback
-   * to get our role/company profile from the local DB.
-   * If Supabase credentials fail, gracefully falls back to local backend auth.
+   * Authenticate against the backend database first, falling back to Supabase Auth
+   * only if backend login does not succeed and Supabase is configured.
    */
   async login(email, password) {
-    if (isSupabaseConfigured) {
-      try {
-        const { session, error } = await signInWithPassword(email, password);
-
-        if (session && !error) {
-          // Exchange the Supabase token for our local user profile (role, company, etc.)
-          const res = await fetch(`${BASE_URL}/auth/supabase-callback`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${session.access_token}`,
-            },
-          });
-
-          if (!res.ok) {
-            await supabaseSignOut().catch(() => {});
-            const errData = await res.json().catch(() => ({}));
-            const authErr = new Error(errData.detail || 'Account is not authorized for this workspace.');
-            authErr.isAuthRejection = true;
-            throw authErr;
-          }
-
-          const userProfile = await res.json();
-          return { token: session.access_token, user: userProfile };
-        }
-      } catch (supaErr) {
-        if (supaErr?.isAuthRejection) throw supaErr;
-        console.warn('Supabase sign-in skipped or failed, trying backend login:', supaErr);
-      }
-    }
-
-    // Fallback: local backend authentication (e.g. seeded demo accounts)
     try {
       const backendRes = await fetch(`${BASE_URL}/auth/login`, {
         method: 'POST',
@@ -152,6 +127,36 @@ export const api = {
     } catch (backendErr) {
       if (backendErr?.isAuthRejection) throw backendErr;
       console.warn('Backend login unavailable:', backendErr);
+    }
+
+    if (isSupabaseConfigured) {
+      try {
+        const { session, error } = await signInWithPassword(email, password);
+
+        if (session && !error) {
+          const res = await fetch(`${BASE_URL}/auth/supabase-callback`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${session.access_token}`,
+            },
+          });
+
+          if (!res.ok) {
+            await supabaseSignOut().catch(() => {});
+            const errData = await res.json().catch(() => ({}));
+            const authErr = new Error(errData.detail || 'Account is not authorized for this workspace.');
+            authErr.isAuthRejection = true;
+            throw authErr;
+          }
+
+          const userProfile = await res.json();
+          return { token: session.access_token, user: userProfile };
+        }
+      } catch (supaErr) {
+        if (supaErr?.isAuthRejection) throw supaErr;
+        console.warn('Supabase sign-in failed:', supaErr);
+      }
     }
 
     throw new Error('Invalid email or password');
