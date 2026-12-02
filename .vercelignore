@@ -1,0 +1,10 @@
+backend/uploads/
+backend/data/
+backend/tests/
+.pytest_cache/
+**/__pycache__/
+*.db
+*.sqlite
+*.sqlite3
+Report.md
+skills-lock.json

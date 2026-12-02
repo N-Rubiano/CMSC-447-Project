@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Layers,
   Plus,
@@ -16,9 +16,13 @@ import {
   ChevronRight,
   ClipboardList,
   RotateCcw,
-  Download
+  Download,
+  FileText,
+  FileSpreadsheet,
+  Loader2
 } from 'lucide-react';
 import { TRADES } from '../data/mockData';
+import { api } from '../services/api';
 import './Dashboard.css';
 
 const DISCIPLINE_TO_TRADE = {
@@ -86,6 +90,79 @@ export default function Dashboard({
   const [searchQuery, setSearchQuery] = useState('');
   const [sortField, setSortField] = useState('id');
   const [sortDirection, setSortDirection] = useState('asc'); // 'asc' | 'desc'
+  const [openExportPinId, setOpenExportPinId] = useState(null);
+  const [exportMenuPos, setExportMenuPos] = useState(null);
+  const [exportingPinId, setExportingPinId] = useState(null);
+  const [rowExportError, setRowExportError] = useState(null);
+  const exportPopoverRef = useRef(null);
+
+  useEffect(() => {
+    if (!openExportPinId) return undefined;
+    const closeMenu = () => {
+      setOpenExportPinId(null);
+      setExportMenuPos(null);
+      setRowExportError(null);
+    };
+    const handlePointerDown = (e) => {
+      if (exportPopoverRef.current && !exportPopoverRef.current.contains(e.target)) {
+        closeMenu();
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        closeMenu();
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('scroll', closeMenu, true);
+    window.addEventListener('resize', closeMenu);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', closeMenu, true);
+      window.removeEventListener('resize', closeMenu);
+    };
+  }, [openExportPinId]);
+
+  const handleToggleExportMenu = (e, pinId) => {
+    e.stopPropagation();
+    setRowExportError(null);
+    if (openExportPinId === pinId) {
+      setOpenExportPinId(null);
+      setExportMenuPos(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const openUp = window.innerHeight - rect.bottom < 160;
+    setExportMenuPos({
+      top: openUp ? undefined : rect.bottom + 6,
+      bottom: openUp ? window.innerHeight - rect.top + 6 : undefined,
+      right: Math.max(12, window.innerWidth - rect.right),
+      openUp,
+    });
+    setOpenExportPinId(pinId);
+  };
+
+  const handleExportSinglePin = async (punch, format) => {
+    if (!project?.id || exportingPinId) return;
+    setExportingPinId(punch.id);
+    setRowExportError(null);
+    try {
+      await api.exportProjectDeliverable({
+        projectId: project.id,
+        projectCode: project.code || 'PRJ',
+        format,
+        pinId: punch.id,
+        itemNumber: punch.itemNumber ?? punch.item_number ?? null,
+      });
+      setOpenExportPinId(null);
+    } catch (err) {
+      setRowExportError(err?.message || 'Export failed.');
+    } finally {
+      setExportingPinId(null);
+    }
+  };
 
   // -------------------------------------------------------------
   // KPI Metrics Calculation
@@ -307,7 +384,7 @@ export default function Dashboard({
               {selectedFloor && (
                 <>
                   <ChevronRight size={12} color="#A8A29E" />
-                  <span className="dashboard-breadcrumb__item--active">Floor {selectedFloor}</span>
+                  <span className="dashboard-breadcrumb__item--active">{selectedFloor}</span>
                 </>
               )}
             </nav>
@@ -335,10 +412,10 @@ export default function Dashboard({
             <button
               type="button"
               onClick={onOpenBlueprint}
-              className="dashboard-btn-secondary"
+              className="dashboard-btn-primary"
               title="Open Architectural Blueprint Drawing"
             >
-              <Layers size={15} color="#5C3A21" />
+              <Layers size={15} />
               <span>Open Blueprint</span>
             </button>
           )}
@@ -364,18 +441,6 @@ export default function Dashboard({
             >
               <Download size={15} color="#5C3A21" />
               <span>Export</span>
-            </button>
-          )}
-
-          {onNewPunch && (
-            <button
-              type="button"
-              onClick={onNewPunch}
-              className="dashboard-btn-primary"
-              title="Create New Field Punch Item"
-            >
-              <Plus size={16} strokeWidth={2.5} />
-              <span>New Punch</span>
             </button>
           )}
         </div>
@@ -586,6 +651,8 @@ export default function Dashboard({
               <div className="dashboard-search-box">
                 <Search size={14} color="#78716C" className="dashboard-search-icon" />
                 <input
+                  id="dashboard-punch-filter"
+                  name="punchFilter"
                   type="text"
                   placeholder="Filter by title, trade, assignee…"
                   value={searchQuery}
@@ -697,6 +764,9 @@ export default function Dashboard({
                   >
                     Due {renderSortIndicator('dueDate')}
                   </th>
+                  {onExportProject && (
+                    <th style={{ textAlign: 'right', width: '56px' }}>Export</th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -745,13 +815,90 @@ export default function Dashboard({
                       <td style={{ textAlign: 'right' }}>
                         <span className="punch-due-date">{dueLabel}</span>
                       </td>
+                      {onExportProject && (
+                        <td
+                          className="punch-export-cell"
+                          onClick={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => e.stopPropagation()}
+                        >
+                          <div
+                            className="punch-export-anchor"
+                            ref={openExportPinId === punch.id ? exportPopoverRef : null}
+                          >
+                            <button
+                              type="button"
+                              className={`punch-row-export-btn ${openExportPinId === punch.id ? 'is-open' : ''}`}
+                              aria-label={`Export ${formatPunchId(punch)}`}
+                              aria-haspopup="menu"
+                              aria-expanded={openExportPinId === punch.id}
+                              title={`Export ${formatPunchId(punch)} (PDF or CSV)`}
+                              disabled={exportingPinId === punch.id}
+                              onClick={(e) => handleToggleExportMenu(e, punch.id)}
+                            >
+                              {exportingPinId === punch.id ? (
+                                <Loader2 size={14} className="punch-export-spinner" aria-hidden="true" />
+                              ) : (
+                                <Download size={14} aria-hidden="true" />
+                              )}
+                            </button>
+
+                            {openExportPinId === punch.id && exportMenuPos && (
+                              <div
+                                className={`punch-row-export-menu ${exportMenuPos.openUp ? 'is-up' : ''}`}
+                                role="menu"
+                                aria-label={`Export ${formatPunchId(punch)} format`}
+                                style={{
+                                  top: exportMenuPos.top,
+                                  bottom: exportMenuPos.bottom,
+                                  right: exportMenuPos.right,
+                                }}
+                              >
+                                <div className="punch-row-export-header">
+                                  Export {formatPunchId(punch)}
+                                </div>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="punch-row-export-item"
+                                  disabled={exportingPinId === punch.id}
+                                  onClick={() => handleExportSinglePin(punch, 'punch-report')}
+                                >
+                                  <FileText size={14} aria-hidden="true" />
+                                  <span className="punch-row-export-item-text">
+                                    <strong>Summary Report</strong>
+                                    <span>.pdf</span>
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="punch-row-export-item"
+                                  disabled={exportingPinId === punch.id}
+                                  onClick={() => handleExportSinglePin(punch, 'csv')}
+                                >
+                                  <FileSpreadsheet size={14} aria-hidden="true" />
+                                  <span className="punch-row-export-item-text">
+                                    <strong>Raw Data</strong>
+                                    <span>.csv</span>
+                                  </span>
+                                </button>
+                                {rowExportError && (
+                                  <div className="punch-row-export-error" role="alert">
+                                    {rowExportError}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
 
                 {filteredPunches.length === 0 && (
                   <tr>
-                    <td colSpan={7}>
+                    <td colSpan={onExportProject ? 8 : 7}>
                       <div className="dashboard-empty-state">
                         <div className="dashboard-empty-state__icon">
                           <ClipboardList size={22} />

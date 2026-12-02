@@ -336,35 +336,11 @@ export default function LandingPage({ onLaunchWorkspace, onOpenLogin, onLegalPag
 
             <p className="caption-1 lp-hero__proof-line">
               <ShieldCheck size={16} style={{ color: '#16A34A', flexShrink: 0 }} />
-              <span>14,820 verified punch items resolved across 340 active drawing sheets with a 98.4% closeout rate.</span>
+              <span>Pin-to-blueprint defect tracking, photo verification, and role-based closeout.</span>
             </p>
 
             {/* Interactive Drawing Stage Mockup */}
             <BlueprintHeroMockup onLaunch={onLaunchWorkspace} />
-          </div>
-        </section>
-
-        {/* ── Section 2: Proof Strip ─────────────────────────────────── */}
-        <section className="lp-section" style={{ paddingTop: 0 }}>
-          <div className="lp-container">
-            <div className="lp-proof-grid">
-              <div className="lp-proof-item">
-                <span className="heading-2 lp-proof-item__number">98.4%</span>
-                <span className="caption-1 lp-proof-item__label">Verified closeout rate</span>
-              </div>
-              <div className="lp-proof-item">
-                <span className="heading-2 lp-proof-item__number">14,820+</span>
-                <span className="caption-1 lp-proof-item__label">Punches resolved on site</span>
-              </div>
-              <div className="lp-proof-item">
-                <span className="heading-2 lp-proof-item__number">340+</span>
-                <span className="caption-1 lp-proof-item__label">Active drawing sheets tracked</span>
-              </div>
-              <div className="lp-proof-item">
-                <span className="heading-2 lp-proof-item__number">&lt; 100ms</span>
-                <span className="caption-1 lp-proof-item__label">WebSocket field sync latency</span>
-              </div>
-            </div>
           </div>
         </section>
 
@@ -381,50 +357,58 @@ export default function LandingPage({ onLaunchWorkspace, onOpenLogin, onLegalPag
             </div>
 
             <div className="lp-matrix-grid">
-              {/* Negative State */}
+              {/* Legacy Workflow */}
               <div className="lp-matrix-card lp-matrix-card--negative">
                 <div className="lp-matrix-head">
-                  <XCircle size={20} style={{ color: '#DC2626', flexShrink: 0 }} />
-                  <span className="title-2" style={{ color: '#991B1B' }}>
-                    Paper plans and spreadsheet chaos
+                  <XCircle size={18} style={{ color: '#DC2626', flexShrink: 0 }} />
+                  <span className="title-2" style={{ color: '#18181B', fontWeight: 600 }}>
+                    Paper plans &amp; email threads
                   </span>
                 </div>
                 <ul className="lp-matrix-list">
-                  <li className="lp-matrix-item body-4" style={{ color: '#7F1D1D' }}>
-                    Pins drift whenever screens zoom or display resolutions change
+                  <li className="lp-matrix-item">
+                    <XCircle size={15} className="lp-matrix-item__icon" style={{ color: '#DC2626' }} />
+                    <span>Markup pins shift whenever drawings are zoomed or re-exported</span>
                   </li>
-                  <li className="lp-matrix-item body-4" style={{ color: '#7F1D1D' }}>
-                    Subcontractors self-approve incomplete repairs without general contractor verification
+                  <li className="lp-matrix-item">
+                    <XCircle size={15} className="lp-matrix-item__icon" style={{ color: '#DC2626' }} />
+                    <span>Subcontractors mark work complete without GC inspection</span>
                   </li>
-                  <li className="lp-matrix-item body-4" style={{ color: '#7F1D1D' }}>
-                    Poor cellular signal in concrete basements drops critical field notes
+                  <li className="lp-matrix-item">
+                    <XCircle size={15} className="lp-matrix-item__icon" style={{ color: '#DC2626' }} />
+                    <span>Spotty basement signal drops field notes and photos</span>
                   </li>
-                  <li className="lp-matrix-item body-4" style={{ color: '#7F1D1D' }}>
-                    Fragmented email threads cause costly closeout disputes during owner handoff
+                  <li className="lp-matrix-item">
+                    <XCircle size={15} className="lp-matrix-item__icon" style={{ color: '#DC2626' }} />
+                    <span>Fragmented spreadsheets stall closeout and owner handoff</span>
                   </li>
                 </ul>
               </div>
 
-              {/* Positive State */}
+              {/* PunchList Pro Standard */}
               <div className="lp-matrix-card lp-matrix-card--positive">
                 <div className="lp-matrix-head">
-                  <CheckCircle2 size={20} style={{ color: '#16A34A', flexShrink: 0 }} />
-                  <span className="title-2" style={{ color: '#166534' }}>
-                    The PunchList Pro vector standard
+                  <CheckCircle2 size={18} style={{ color: '#B45309', flexShrink: 0 }} />
+                  <span className="title-2" style={{ color: '#18181B', fontWeight: 600 }}>
+                    The PunchList Pro standard
                   </span>
                 </div>
                 <ul className="lp-matrix-list">
-                  <li className="lp-matrix-item body-4" style={{ color: '#14532D' }}>
-                    Pins lock to blueprint coordinate space with submillimeter precision
+                  <li className="lp-matrix-item">
+                    <CheckCircle2 size={15} className="lp-matrix-item__icon" style={{ color: '#16A34A' }} />
+                    <span>Pins stay locked to exact building &amp; floor coordinates at any zoom</span>
                   </li>
-                  <li className="lp-matrix-item body-4" style={{ color: '#14532D' }}>
-                    Four-tier inspection state machine protects closeout integrity
+                  <li className="lp-matrix-item">
+                    <CheckCircle2 size={15} className="lp-matrix-item__icon" style={{ color: '#16A34A' }} />
+                    <span>Four-tier approval flow separates trade repair from final sign-off</span>
                   </li>
-                  <li className="lp-matrix-item body-4" style={{ color: '#14532D' }}>
-                    Offline IndexedDB storage queues edits until cellular connectivity resumes
+                  <li className="lp-matrix-item">
+                    <CheckCircle2 size={15} className="lp-matrix-item__icon" style={{ color: '#16A34A' }} />
+                    <span>Offline IndexedDB cache queues edits until signal returns</span>
                   </li>
-                  <li className="lp-matrix-item body-4" style={{ color: '#14532D' }}>
-                    Complete audit trail records every status transition and photographic record
+                  <li className="lp-matrix-item">
+                    <CheckCircle2 size={15} className="lp-matrix-item__icon" style={{ color: '#16A34A' }} />
+                    <span>Every status change, photo, and PDF export is sealed in the audit log</span>
                   </li>
                 </ul>
               </div>
@@ -441,44 +425,52 @@ export default function LandingPage({ onLaunchWorkspace, onOpenLogin, onLegalPag
               </h2>
             </div>
 
-            <div className="lp-benefits-grid">
-              <div className="lp-benefit-card">
-                <div className="lp-benefit-card__icon">
-                  <MapPin size={22} />
+            <div className="lp-spec-sheet">
+              <div className="lp-spec-cell">
+                <div className="lp-spec-cell__head">
+                  <div className="lp-benefit-card__icon">
+                    <MapPin size={18} />
+                  </div>
+                  <h3 className="title-1" style={{ fontWeight: 600 }}>Zero coordinate drift</h3>
                 </div>
-                <h3 className="title-1">Zero coordinate drift</h3>
-                <p className="body-3" style={{ color: '#52525B' }}>
-                  Pins lock to vector drawing coordinates instead of screen pixels, ensuring markups stay exact regardless of zoom level or tablet display density.
+                <p className="lp-spec-cell__body">
+                  Pins anchor to normalized blueprint coordinates rather than screen pixels, staying exact across every zoom level and device.
                 </p>
               </div>
 
-              <div className="lp-benefit-card">
-                <div className="lp-benefit-card__icon">
-                  <ShieldCheck size={22} />
+              <div className="lp-spec-cell">
+                <div className="lp-spec-cell__head">
+                  <div className="lp-benefit-card__icon">
+                    <ShieldCheck size={18} />
+                  </div>
+                  <h3 className="title-1" style={{ fontWeight: 600 }}>Enforced closeout authority</h3>
                 </div>
-                <h3 className="title-1">Enforced closeout authority</h3>
-                <p className="body-3" style={{ color: '#52525B' }}>
-                  Specialty subcontractors submit remediation proof while only general contractors and facility administrators hold formal sign-off authority.
+                <p className="lp-spec-cell__body">
+                  Trade subcontractors submit repair proof while only general contractors and facility admins hold final sign-off authority.
                 </p>
               </div>
 
-              <div className="lp-benefit-card">
-                <div className="lp-benefit-card__icon">
-                  <Zap size={22} />
+              <div className="lp-spec-cell">
+                <div className="lp-spec-cell__head">
+                  <div className="lp-benefit-card__icon">
+                    <Zap size={18} />
+                  </div>
+                  <h3 className="title-1" style={{ fontWeight: 600 }}>Live project synchronization</h3>
                 </div>
-                <h3 className="title-1">Subsecond field synchronization</h3>
-                <p className="body-3" style={{ color: '#52525B' }}>
-                  WebSocket broadcasting updates every mobile tablet across trailers, catwalks, and basements without manual browser refresh.
+                <p className="lp-spec-cell__body">
+                  Shared drawing packages, pin statuses, and inspection photos stay consistent across field tablets and facility offices.
                 </p>
               </div>
 
-              <div className="lp-benefit-card">
-                <div className="lp-benefit-card__icon">
-                  <WifiOff size={22} />
+              <div className="lp-spec-cell">
+                <div className="lp-spec-cell__head">
+                  <div className="lp-benefit-card__icon">
+                    <WifiOff size={18} />
+                  </div>
+                  <h3 className="title-1" style={{ fontWeight: 600 }}>Offline core resilience</h3>
                 </div>
-                <h3 className="title-1">Offline resilience in concrete cores</h3>
-                <p className="body-3" style={{ color: '#52525B' }}>
-                  IndexedDB storage caches complete drawing packages and queues local changes until cellular connectivity resumes.
+                <p className="lp-spec-cell__body">
+                  IndexedDB caches active sheets locally and queues field edits inside concrete cores until connectivity resumes.
                 </p>
               </div>
             </div>
@@ -497,25 +489,25 @@ export default function LandingPage({ onLaunchWorkspace, onOpenLogin, onLegalPag
             <div className="lp-steps-grid">
               <div className="lp-step-card">
                 <span className="lp-step-card__num">01</span>
-                <h3 className="title-1">Upload and anchor drawings</h3>
-                <p className="body-3" style={{ color: '#52525B' }}>
-                  Import architectural, structural, or MEP drawing sets with automatic floor and building classification.
+                <h3 className="title-1" style={{ fontWeight: 600 }}>Upload &amp; classify drawings</h3>
+                <p className="lp-step-card__body">
+                  Import PDF or image floor plans mapped directly to your campus buildings and floor levels.
                 </p>
               </div>
 
               <div className="lp-step-card">
                 <span className="lp-step-card__num">02</span>
-                <h3 className="title-1">Drop vector defect pins</h3>
-                <p className="body-3" style={{ color: '#52525B' }}>
-                  Place issues directly on the exact room coordinate with trade classification, priority flags, and photo documentation.
+                <h3 className="title-1" style={{ fontWeight: 600 }}>Drop coordinate-locked pins</h3>
+                <p className="lp-step-card__body">
+                  Zoom into any room, place a trade-stamped pin, set priority and deadline, and assign the subcontractor.
                 </p>
               </div>
 
               <div className="lp-step-card">
                 <span className="lp-step-card__num">03</span>
-                <h3 className="title-1">Multi-tier inspection signoff</h3>
-                <p className="body-3" style={{ color: '#52525B' }}>
-                  Subcontractors execute repairs, general contractors inspect remediation, and facility administrators seal the audit trail.
+                <h3 className="title-1" style={{ fontWeight: 600 }}>Verify &amp; export closeout</h3>
+                <p className="lp-step-card__body">
+                  Review repair photos, seal the audit trail, and export annotated blueprint PDFs or CSV logs.
                 </p>
               </div>
             </div>

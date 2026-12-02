@@ -23,7 +23,10 @@ class Settings:
     PGUSER: str = os.getenv("PGUSER", "postgres")
     PGPASSWORD: str = os.getenv("PGPASSWORD", "")
     PGSSL: bool = os.getenv("PGSSL", "false").lower() == "true"
-    SQLITE_PATH: str = os.getenv("SQLITE_PATH", "./data/punchlist.db")
+    SQLITE_PATH: str = os.getenv(
+        "SQLITE_PATH",
+        "/tmp/data/punchlist.db" if os.getenv("VERCEL") else "./data/punchlist.db",
+    )
 
     # Auth
     JWT_SECRET: str = os.getenv("JWT_SECRET", "punchlist-pro-secret-key-2026")
@@ -36,7 +39,11 @@ class Settings:
     )
 
     # Uploads
-    UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", "./uploads")
+    UPLOAD_DIR: str = (
+        "/tmp/uploads"
+        if os.getenv("VERCEL")
+        else os.getenv("UPLOAD_DIR", "./uploads")
+    )
     MAX_FILE_SIZE_MB: int = int(os.getenv("MAX_FILE_SIZE_MB", "150"))
 
     # Supabase Authentication

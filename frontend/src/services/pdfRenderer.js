@@ -28,22 +28,51 @@ export async function renderPdfToDataUrl(fileOrUrl, pageIndex = 0, scale = 2.0) 
   }
 }
 
+const activeRenderTasks = new WeakMap();
+const activeRenderTokens = new WeakMap();
+
 /**
- * Render an uploaded PDF page onto a canvas with 4K ultra-high resolution
+ * Render an uploaded PDF page onto a canvas with high resolution, cancelling any prior render on the same canvas.
  */
 export async function renderPdfToCanvas(pdfUrl, pageIndex, canvas, customScale = null) {
+  if (!canvas) return { success: false, cancelled: true };
+  const token = Symbol('pdf-render');
+  activeRenderTokens.set(canvas, token);
+
+  const prevTask = activeRenderTasks.get(canvas);
+  if (prevTask) {
+    try {
+      prevTask.cancel();
+    } catch (_) {}
+    activeRenderTasks.delete(canvas);
+  }
+
   try {
     const loadingTask = pdfjsLib.getDocument(pdfUrl);
     const pdf = await loadingTask.promise;
+    if (activeRenderTokens.get(canvas) !== token) {
+      return { success: false, cancelled: true };
+    }
+
     const pageNumber = Math.min(pageIndex + 1, pdf.numPages);
     const page = await pdf.getPage(pageNumber);
+    if (activeRenderTokens.get(canvas) !== token) {
+      return { success: false, cancelled: true };
+    }
 
     const baseViewport = page.getViewport({ scale: 1.0 });
 
-    // Target 4K resolution (at least 3600-4200px wide for crisp vector CAD zooming)
+    // Target up to 4K resolution while staying within safe browser canvas pixel limits
     let scale = customScale;
     if (!scale) {
-      scale = Math.max(2.5, Math.min(5.0, 3840 / (baseViewport.width || 1200)));
+      scale = Math.max(2.0, Math.min(4.0, 3840 / (baseViewport.width || 1200)));
+    }
+    const maxDim = 4096;
+    if (baseViewport.width * scale > maxDim || baseViewport.height * scale > maxDim) {
+      scale = Math.min(
+        maxDim / (baseViewport.width || 1200),
+        maxDim / (baseViewport.height || 900)
+      );
     }
 
     const viewport = page.getViewport({ scale });
@@ -54,12 +83,17 @@ export async function renderPdfToCanvas(pdfUrl, pageIndex, canvas, customScale =
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
 
-    const renderContext = {
-      canvasContext: ctx,
-      viewport
-    };
+    const renderTask = page.render({ canvasContext: ctx, viewport });
+    activeRenderTasks.set(canvas, renderTask);
+    await renderTask.promise;
 
-    await page.render(renderContext).promise;
+    if (activeRenderTasks.get(canvas) === renderTask) {
+      activeRenderTasks.delete(canvas);
+    }
+    if (activeRenderTokens.get(canvas) !== token) {
+      return { success: false, cancelled: true };
+    }
+
     return {
       width: baseViewport.width,
       height: baseViewport.height,
@@ -68,6 +102,9 @@ export async function renderPdfToCanvas(pdfUrl, pageIndex, canvas, customScale =
       success: true
     };
   } catch (err) {
+    if (err?.name === 'RenderingCancelledException' || activeRenderTokens.get(canvas) !== token) {
+      return { success: false, cancelled: true };
+    }
     console.warn('PDF.js render fallback to CAD vector generator:', err);
     return { success: false, error: err };
   }

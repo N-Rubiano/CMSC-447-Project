@@ -8,8 +8,11 @@ python-multipart==0.0.9
 aiofiles==24.1.0
 python-dotenv==1.0.1
 pg8000==1.31.2
+scramp==1.4.18
 SQLAlchemy==2.0.35
 pypdf==4.3.1
+pypdfium2>=4.30.0
 reportlab==4.2.2
+openpyxl==3.1.5
 supabase==2.10.0
 redis==5.0.8

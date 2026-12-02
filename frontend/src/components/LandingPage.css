@@ -727,26 +727,27 @@
 .lp-matrix-card {
   background: #FFFFFF;
   border: 1px solid var(--border, #DCD5C8);
-  border-radius: 10px;
+  border-radius: 12px;
   padding: var(--lp-spacing-400);
   display: flex;
   flex-direction: column;
   gap: var(--lp-spacing-200);
-  transition: transform 200ms var(--lp-ease-base), box-shadow 200ms var(--lp-ease-base);
+  transition: transform 200ms var(--lp-ease-base), box-shadow 200ms var(--lp-ease-base), border-color 200ms ease;
 }
 .lp-matrix-card:hover {
   transform: translateY(-2px);
-  box-shadow: 0 8px 20px rgba(24, 24, 27, 0.05);
+  box-shadow: 0 10px 24px rgba(24, 24, 27, 0.06);
 }
 
 .lp-matrix-card--negative {
-  border-color: #FCA5A5;
-  background: #FFFBFB;
+  border-color: #E5E0D5;
+  background: #FAFAF8;
 }
 
 .lp-matrix-card--positive {
-  border-color: #86EFAC;
-  background: #FBFFFC;
+  border-color: #D6B48A;
+  background: #FFFFFF;
+  box-shadow: 0 8px 24px -8px rgba(180, 83, 9, 0.1);
 }
 
 .lp-matrix-list {
@@ -755,60 +756,80 @@
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--lp-spacing-100);
+  gap: 12px;
 }
 
 .lp-matrix-item {
-  position: relative;
-  padding-left: 16px;
-}
-.lp-matrix-item::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 8px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background-color: currentColor;
-  opacity: 0.55;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 14.5px;
+  line-height: 1.55;
+  font-weight: 500;
+  color: #3F3F46;
 }
 
-/* ── Outcome-Driven Benefits (A2, B1, B2, B3) ───────────────────────── */
-.lp-benefits-grid {
+.lp-matrix-item__icon {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+
+/* ── Architectural Spec Sheet (Capabilities) ─────────────────────────── */
+.lp-spec-sheet {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: var(--lp-spacing-300);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--border, #DCD5C8);
+  border: 1px solid var(--border, #DCD5C8);
+  border-radius: 12px;
+  overflow: hidden;
   margin-top: var(--lp-spacing-400);
+  box-shadow: 0 8px 24px -8px rgba(24, 24, 27, 0.06);
 }
 
-.lp-benefit-card {
+.lp-spec-cell {
   background: #FFFFFF;
-  border: 1px solid var(--border, #DCD5C8);
-  border-radius: 10px;
-  padding: var(--lp-spacing-400);
+  padding: 28px 32px;
   display: flex;
   flex-direction: column;
-  gap: var(--lp-spacing-100);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
-  transition: transform 200ms var(--lp-ease-base), border-color 200ms ease, box-shadow 200ms ease;
+  gap: 10px;
+  transition: background-color 200ms var(--lp-ease-base);
 }
-.lp-benefit-card:hover {
-  transform: translateY(-2px);
-  border-color: #C4BAA8;
-  box-shadow: 0 10px 24px rgba(24, 24, 27, 0.06);
+
+.lp-spec-cell:hover {
+  background: #FCFAF6;
+}
+
+.lp-spec-cell__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.lp-spec-cell__body,
+.lp-step-card__body {
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: #52525B;
+  margin: 0;
+}
+
+@media (max-width: 768px) {
+  .lp-spec-sheet {
+    grid-template-columns: 1fr;
+  }
 }
 
 .lp-benefit-card__icon {
-  width: 40px;
-  height: 40px;
+  width: 34px;
+  height: 34px;
   border-radius: 8px;
   background: #FEF3C7;
   color: #B45309;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: var(--lp-spacing-50);
+  flex-shrink: 0;
 }
 
 /* ── How It Works (3 Steps) ──────────────────────────────────────────── */
@@ -904,21 +925,24 @@
 .lp-faq-item {
   background: #FFFFFF;
   border: 1px solid var(--border, #DCD5C8);
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
-  transition: border-color var(--lp-duration-hover) var(--lp-ease-base);
+  transition: border-color var(--lp-duration-hover) var(--lp-ease-base), box-shadow 200ms ease;
 }
 
-.lp-faq-item:hover {
-  border-color: #B45309;
+.lp-faq-item:hover,
+.lp-faq-item.is-open {
+  border-color: #C4BAA8;
+  box-shadow: 0 4px 12px rgba(24, 24, 27, 0.04);
 }
 
 .lp-faq-trigger {
   width: 100%;
-  padding: var(--lp-spacing-300);
+  padding: 20px 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 16px;
   background: none;
   border: none;
   cursor: pointer;
@@ -927,8 +951,10 @@
 }
 
 .lp-faq-content {
-  padding: 0 var(--lp-spacing-300) var(--lp-spacing-300);
+  padding: 0 24px 20px;
   color: #52525B;
+  font-size: 14.5px;
+  line-height: 1.65;
 }
 
 /* ── Final CTA & Risk Reversal ───────────────────────────────────────── */

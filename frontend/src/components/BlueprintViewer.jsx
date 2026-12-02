@@ -28,6 +28,7 @@ import {
 import { TRADES } from '../data/mockData';
 import { hasCapability } from '../data/rbac';
 import { renderPdfToCanvas } from '../services/pdfRenderer';
+import { computeGridLocation } from '../utils/blueprintCoords';
 
 const DISCIPLINE_TO_TRADE = {
   architectural: 'AC',
@@ -76,15 +77,24 @@ export default function BlueprintViewer({
   onExportProject,
   selectedBuilding,
   selectedFloor,
-  currentUser
+  currentUser,
+  requestedTool = null,
+  onToolConsumed
 }) {
   const containerRef = useRef(null);
   const pdfCanvasRef = useRef(null);
   const [pdfRendered, setPdfRendered] = useState(false);
+  const [imageLoadFailed, setImageLoadFailed] = useState(false);
+  const [pdfLoadFailed, setPdfLoadFailed] = useState(false);
 
   const pdfUrl = activeSheet?.pdf_url ||
     (activeSheet?.file_path ? `/api/sheets/${activeSheet.id}/pdf` : null) ||
     (typeof activeSheet?.image_url === 'string' && activeSheet.image_url.endsWith('.pdf') ? activeSheet.image_url : null);
+
+  useEffect(() => {
+    setImageLoadFailed(false);
+    setPdfLoadFailed(false);
+  }, [activeSheet?.id, activeSheet?.image_url, pdfUrl]);
 
   useEffect(() => {
     let isCurrent = true;
@@ -96,12 +106,22 @@ export default function BlueprintViewer({
     if (!canvas) return;
 
     renderPdfToCanvas(pdfUrl, activeSheet.page_index || 0, canvas).then(result => {
-      if (isCurrent && result.success) {
-        setPdfRendered(true);
+      if (isCurrent) {
+        if (result?.cancelled) return;
+        if (result?.success) {
+          setPdfRendered(true);
+          setPdfLoadFailed(false);
+        } else {
+          setPdfRendered(false);
+          setPdfLoadFailed(true);
+        }
       }
     }).catch(err => {
       console.warn('PDF canvas render failed:', err);
-      if (isCurrent) setPdfRendered(false);
+      if (isCurrent) {
+        setPdfRendered(false);
+        setPdfLoadFailed(true);
+      }
     });
 
     return () => { isCurrent = false; };
@@ -115,12 +135,20 @@ export default function BlueprintViewer({
   const activePointersRef = useRef(new Map());
   const pinchStartDistRef = useRef(null);
   const pinchStartZoomRef = useRef(1);
+  const pointerOriginRef = useRef(null);
 
   // Cursor coordinates over the 1400x900 sheet
   const [cursorCoords, setCursorCoords] = useState({ x_pct: '50.0', y_pct: '50.0', grid: 'D-3' });
 
   // Tool states
   const [activeTool, setActiveTool] = useState('select'); // 'select' | 'dropPin' | 'measure'
+
+  useEffect(() => {
+    if (requestedTool) {
+      setActiveTool(requestedTool);
+      onToolConsumed?.();
+    }
+  }, [requestedTool, onToolConsumed]);
   const [showLayersMenu, setShowLayersMenu] = useState(false);
   const [layers, setLayers] = useState({ pins: true, grid: true, rooms: true, dimensions: true });
 
@@ -189,28 +217,61 @@ export default function BlueprintViewer({
     handleFitToSheet();
   }, [activeSheet, handleFitToSheet]);
 
+  const zoomAtClientPoint = useCallback((factor, clientX = null, clientY = null) => {
+    const container = containerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const px = clientX !== null ? clientX - rect.left : rect.width / 2;
+    const py = clientY !== null ? clientY - rect.top : rect.height / 2;
+
+    setZoom((prevZoom) => {
+      const nextZoom = Math.min(Math.max(prevZoom * factor, 0.25), 5.0);
+      const ratio = nextZoom / prevZoom;
+      setPan((prevPan) => ({
+        x: px - (px - prevPan.x) * ratio,
+        y: py - (py - prevPan.y) * ratio,
+      }));
+      return nextZoom;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'Escape' && (activeTool === 'dropPin' || activeTool === 'measure')) {
+        setActiveTool('select');
+      } else if (e.key === '=' || e.key === '+') {
+        zoomAtClientPoint(1.25);
+      } else if (e.key === '-') {
+        zoomAtClientPoint(0.8);
+      } else if (e.key === '0') {
+        handleFitToSheet();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTool, zoomAtClientPoint, handleFitToSheet]);
+
   // Mouse wheel zoom (ignore scrolling inside drawer, backdrop, or HUD overlays)
   const handleWheel = (e) => {
     if (e.target.closest('.slide-over-drawer, .drawer-backdrop, .floating-hud, .glass-hud, [data-no-canvas-zoom]')) {
       return;
     }
     e.preventDefault();
-    const zoomFactor = e.deltaY < 0 ? 1.15 : 0.85;
-    setZoom(prevZoom => {
-      const nextZoom = Math.min(Math.max(prevZoom * zoomFactor, 0.3), 3.0);
-      return nextZoom;
-    });
+    const zoomFactor = e.deltaY < 0 ? 1.15 : 0.87;
+    zoomAtClientPoint(zoomFactor, e.clientX, e.clientY);
   };
 
-  // Double click to zoom in
+  // Double click to zoom in (disabled during pin/measure placement so clicks don't jump)
   const handleDoubleClick = (e) => {
+    if (activeTool === 'dropPin' || activeTool === 'measure') return;
     if (e.target.closest('.cad-pin-wrapper, .slide-over-drawer, .drawer-backdrop, .floating-hud, .glass-hud, [data-no-canvas-zoom]')) return;
-    setZoom(prev => Math.min(prev * 1.4, 3.0));
+    zoomAtClientPoint(1.4, e.clientX, e.clientY);
   };
 
-  // Pointer / Pan / Pinch-to-Zoom handlers (supports mouse, touch, and stylus)
+  // Pointer / Pan / Pinch-to-Zoom handlers (supports mouse, touch, and stylus; drag > 5px pans even in dropPin mode)
   const handlePointerDown = (e) => {
-    // If clicking a pin or floating HUD, don't start pan
     if (e.target.closest('.cad-pin-wrapper') || e.target.closest('.floating-hud') || e.target.closest('.slide-over-drawer')) {
       return;
     }
@@ -231,18 +292,17 @@ export default function BlueprintViewer({
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       pinchStartDistRef.current = dist || 1;
       pinchStartZoomRef.current = zoom;
+      pointerOriginRef.current = null;
       setIsPanning(false);
       return;
     }
 
-    if (activeTool === 'dropPin') {
-      handleCanvasDropPin(e);
-      return;
-    }
-    if (activeTool === 'measure') {
-      handleMeasureClick(e);
-      return;
-    }
+    pointerOriginRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      moved: false,
+      tool: activeTool,
+    };
     setIsPanning(true);
     setStartPan({ x: e.clientX - pan.x, y: e.clientY - pan.y });
   };
@@ -258,7 +318,7 @@ export default function BlueprintViewer({
     if (activePointersRef.current.size === 2 && pinchStartDistRef.current) {
       const pts = Array.from(activePointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      const nextZoom = Math.min(Math.max(pinchStartZoomRef.current * (dist / pinchStartDistRef.current), 0.3), 3.0);
+      const nextZoom = Math.min(Math.max(pinchStartZoomRef.current * (dist / pinchStartDistRef.current), 0.25), 5.0);
       setZoom(nextZoom);
       return;
     }
@@ -273,22 +333,27 @@ export default function BlueprintViewer({
 
     const xPct = Math.min(Math.max((mouseX / sheetW) * 100, 0), 100).toFixed(1);
     const yPct = Math.min(Math.max((mouseY / sheetH) * 100, 0), 100).toFixed(1);
-
-    // Compute CAD grid column and row
-    const cols = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
-    const rows = ['1', '2', '3', '4', '5', '6'];
-    const colIdx = Math.min(Math.floor((mouseX / sheetW) * cols.length), cols.length - 1);
-    const rowIdx = Math.min(Math.floor((mouseY / sheetH) * rows.length), rows.length - 1);
-    const gridRef = `${cols[Math.max(colIdx, 0)]}-${rows[Math.max(rowIdx, 0)]}`;
+    const gridRef = computeGridLocation(xPct, yPct);
 
     setCursorCoords({ x_pct: xPct, y_pct: yPct, grid: gridRef });
 
     if (isPanning) {
+      const origin = pointerOriginRef.current;
+      if (origin && !origin.moved) {
+        if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 5) {
+          origin.moved = true;
+        } else if (origin.tool === 'dropPin' || origin.tool === 'measure') {
+          return;
+        }
+      }
       setPan({ x: e.clientX - startPan.x, y: e.clientY - startPan.y });
     }
   };
 
   const handlePointerUp = (e) => {
+    const origin = pointerOriginRef.current;
+    pointerOriginRef.current = null;
+
     if (e?.pointerId !== undefined) {
       activePointersRef.current.delete(e.pointerId);
       if (activePointersRef.current.size < 2) {
@@ -303,6 +368,14 @@ export default function BlueprintViewer({
       }
     }
     setIsPanning(false);
+
+    if (origin && !origin.moved && e.type === 'pointerup') {
+      if (origin.tool === 'dropPin') {
+        handleCanvasDropPin(e);
+      } else if (origin.tool === 'measure') {
+        handleMeasureClick(e);
+      }
+    }
   };
 
   // Drop-pin creation on click
@@ -535,12 +608,13 @@ export default function BlueprintViewer({
         <div style={{ position: 'relative', width: '100%', height: '100%' }}>
 
         {/* ── Mode A: Uploaded Blueprint Image or Rendered PDF Canvas ─────────────────────── */}
-        {activeSheet?.image_url || pdfUrl ? (
+        {(activeSheet?.image_url && !imageLoadFailed) || (pdfUrl && !pdfLoadFailed) ? (
           <>
-            {activeSheet?.image_url ? (
+            {activeSheet?.image_url && !imageLoadFailed ? (
               <img
                 src={activeSheet.image_url}
                 alt={activeSheet.title || activeSheet.name || 'Blueprint'}
+                onError={() => setImageLoadFailed(true)}
                 style={{
                   display: 'block',
                   width: activeSheet?.dimensions?.width || 1400,
@@ -971,6 +1045,51 @@ export default function BlueprintViewer({
         )}
       </div>
 
+      {/* Top-Center Pin Placement Mode Pill */}
+      {activeTool === 'dropPin' && (
+        <div
+          className="floating-hud"
+          role="status"
+          style={{
+            position: 'absolute',
+            top: 16,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '7px 14px',
+            borderRadius: 999,
+            backgroundColor: '#18181B',
+            color: '#FAFAFA',
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.22)',
+            fontSize: 12,
+            fontWeight: 600,
+            zIndex: 26,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <Crosshair size={14} aria-hidden="true" style={{ color: '#F59E0B' }} />
+          <span>Pin Placement: Click to drop · Drag to slide · Scroll to zoom</span>
+          <button
+            type="button"
+            onClick={() => setActiveTool('select')}
+            style={{
+              background: 'rgba(255,255,255,0.14)',
+              border: 'none',
+              color: '#FFFFFF',
+              borderRadius: 999,
+              padding: '3px 10px',
+              fontSize: 11,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+
       {/* 2. TOP-RIGHT: Vertical Toolbar (Drop-pin, Measure, Layers, Zoom in/out %, Fit) */}
       <div
         className="glass-hud floating-hud"
@@ -1083,9 +1202,10 @@ export default function BlueprintViewer({
 
         {/* Zoom In */}
         <button
-          onClick={() => setZoom(z => Math.min(z * 1.25, 3.0))}
+          onClick={() => zoomAtClientPoint(1.25)}
           className="btn-icon"
-          title="Zoom In"
+          title="Zoom In (+)"
+          aria-label="Zoom in"
           style={{ borderRadius: 8 }}
         >
           <ZoomIn size={19} />
@@ -1105,9 +1225,10 @@ export default function BlueprintViewer({
 
         {/* Zoom Out */}
         <button
-          onClick={() => setZoom(z => Math.max(z * 0.8, 0.3))}
+          onClick={() => zoomAtClientPoint(0.8)}
           className="btn-icon"
-          title="Zoom Out"
+          title="Zoom Out (-)"
+          aria-label="Zoom out"
           style={{ borderRadius: 8 }}
         >
           <ZoomOut size={19} />

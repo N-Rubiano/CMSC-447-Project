@@ -10,14 +10,18 @@ routers/sheets.py — Blueprint sheet management:
   POST /api/sheets/:id/versions              (new revision upload)
   GET  /api/sheet-versions/:id/pdf
 """
+import json
+import logging
 import uuid
 import os
+import urllib.request
+import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 
 from ..auth import get_current_user
 from ..database import execute_query, execute_one, execute_write, add_audit_log, settings
@@ -25,6 +29,7 @@ from ..permissions import can_user_access_project
 from ..sio import sio
 from ..config import settings as cfg
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["sheets"])
 
 try:
@@ -37,14 +42,83 @@ except Exception:
 ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/tiff", "image/webp"}
 
 
-def _save_upload(file: UploadFile) -> tuple[str, str]:
-    """Save uploaded file to uploads dir. Returns (absolute_path, filename)."""
+def _upload_to_supabase_storage(content: bytes, filename: str, content_type: str) -> Optional[str]:
+    """Upload blueprint bytes to Supabase Storage public 'blueprints' bucket; return public URL or None."""
+    base_url = (cfg.SUPABASE_URL or "").strip().rstrip("/")
+    service_key = (cfg.SUPABASE_SERVICE_ROLE_KEY or "").strip()
+    is_vercel = bool(os.getenv("VERCEL"))
+    if not base_url or not service_key:
+        logger.warning("Supabase Storage skipped: SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is missing")
+        if is_vercel:
+            raise HTTPException(
+                500,
+                "Blueprint storage is not configured (missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY).",
+            )
+        return None
+
+    bucket = "blueprints"
+    obj_url = f"{base_url}/storage/v1/object/{bucket}/{filename}"
+    headers = {
+        "Authorization": f"Bearer {service_key}",
+        "apikey": service_key,
+        "Content-Type": content_type or "application/octet-stream",
+        "x-upsert": "true",
+    }
+
+    def _put():
+        req = urllib.request.Request(obj_url, data=content, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status in (200, 201)
+
+    err_detail = "unexpected storage response"
+    try:
+        if _put():
+            return f"{base_url}/storage/v1/object/public/{bucket}/{filename}"
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")[:300]
+        err_detail = f"HTTP {exc.code}: {body}"
+        logger.error("Supabase Storage upload failed for %s: %s", filename, err_detail)
+        if exc.code in (400, 404):
+            try:
+                bucket_req = urllib.request.Request(
+                    f"{base_url}/storage/v1/bucket",
+                    data=json.dumps({"id": bucket, "name": bucket, "public": True}).encode("utf-8"),
+                    headers={
+                        "Authorization": f"Bearer {service_key}",
+                        "apikey": service_key,
+                        "Content-Type": "application/json",
+                    },
+                    method="POST",
+                )
+                urllib.request.urlopen(bucket_req, timeout=10).read()
+                if _put():
+                    return f"{base_url}/storage/v1/object/public/{bucket}/{filename}"
+            except urllib.error.HTTPError as retry_exc:
+                retry_body = retry_exc.read().decode("utf-8", errors="replace")[:300]
+                err_detail = f"HTTP {retry_exc.code}: {retry_body}"
+                logger.error("Supabase Storage bucket create/retry failed for %s: %s", filename, err_detail)
+            except Exception as retry_exc:
+                err_detail = str(retry_exc)
+                logger.error("Supabase Storage bucket create/retry failed for %s: %s", filename, err_detail)
+    except Exception as exc:
+        err_detail = str(exc)
+        logger.error("Supabase Storage upload error for %s: %s", filename, err_detail)
+
+    if is_vercel:
+        raise HTTPException(502, f"Failed to persist blueprint to Supabase Storage ({err_detail}).")
+    return None
+
+
+def _save_upload(file: UploadFile) -> tuple[str, str, Optional[str]]:
+    """Save uploaded file to local/tmp dir and Supabase Storage when configured.
+    Returns (local_path, filename, public_url_or_none)."""
     ext = Path(file.filename or "file").suffix
     filename = f"{int(datetime.now().timestamp()*1000)}-{uuid.uuid4().hex}{ext}"
     dest = UPLOADS_DIR / filename
     content = file.file.read()
     dest.write_bytes(content)
-    return str(dest), filename
+    public_url = _upload_to_supabase_storage(content, filename, file.content_type or "application/octet-stream")
+    return str(dest), filename, public_url
 
 
 def _get_pdf_page_count_and_dims(file_path: str) -> list[tuple[float, float]]:
@@ -77,12 +151,14 @@ def list_sheets(project_id: str, current_user: dict = Depends(get_current_user))
         {"pid": project_id},
     )
     for r in rows:
-        if r.get("file_path") and not r.get("pdf_url"):
-            r["pdf_url"] = f"/api/sheets/{r['id']}/pdf"
+        fp = r.get("file_path") or ""
+        if fp and not r.get("pdf_url"):
+            r["pdf_url"] = fp if fp.startswith("http") else f"/api/sheets/{r['id']}/pdf"
         if not r.get("image_url") and r.get("file_name"):
             ext = Path(r["file_name"]).suffix.lower()
             if ext in {".png", ".jpg", ".jpeg", ".webp", ".tiff"}:
-                r["image_url"] = f"/uploads/{r['file_name']}"
+                ip = r.get("image_path") or ""
+                r["image_url"] = ip if ip.startswith("http") else f"/uploads/{r['file_name']}"
     return rows
 
 
@@ -108,6 +184,8 @@ def serve_sheet_pdf(sheet_id: str, current_user: dict = Depends(get_current_user
     if not can_user_access_project(current_user, str(sheet["project_id"])):
         raise HTTPException(403, "Forbidden")
     fp = sheet.get("file_path")
+    if fp and str(fp).startswith(("http://", "https://")):
+        return RedirectResponse(url=str(fp), status_code=302)
     if fp and Path(fp).exists():
         return FileResponse(fp, media_type="application/pdf")
     raise HTTPException(404, "No uploaded PDF file attached to this sheet")
@@ -120,7 +198,9 @@ def serve_sheet_image(sheet_id: str, current_user: dict = Depends(get_current_us
         raise HTTPException(404, "Sheet not found")
     if not can_user_access_project(current_user, str(sheet["project_id"])):
         raise HTTPException(403, "Forbidden")
-    ip = sheet.get("image_path")
+    ip = sheet.get("image_path") or sheet.get("image_url")
+    if ip and str(ip).startswith(("http://", "https://")):
+        return RedirectResponse(url=str(ip), status_code=302)
     if ip and Path(ip).exists():
         from fastapi.responses import FileResponse as FR
         return FR(ip, headers={"Cache-Control": "public, max-age=86400"})
@@ -206,10 +286,11 @@ async def upload_pdf_sheets(
         raise HTTPException(403, "Access forbidden for this project.")
 
     resolved_bld_id = _resolve_building_id(buildingId, buildingName)
-    file_path, filename = _save_upload(upload_file)
+    local_file_path, filename, public_url = _save_upload(upload_file)
     base_name = name or Path(upload_file.filename or "Drawing Set").stem
-    page_dims = _get_pdf_page_count_and_dims(file_path)
+    page_dims = _get_pdf_page_count_and_dims(local_file_path)
     page_count = len(page_dims)
+    stored_file_path = public_url or local_file_path
 
     created_sheets = []
     now = datetime.now(timezone.utc).isoformat()
@@ -235,7 +316,7 @@ async def upload_pdf_sheets(
                uploaded_by,created_at,updated_at)
                VALUES (:id,:pid,:num,:title,:disc,:rev,:fp,:fn,:pi,:pc,:w,:h,'1/4\" = 1''-0\"',:bid,:bld,:fl,:uid,:now,:now)""",
             dict(id=sheet_id, pid=project_id, num=sheet_num, title=sheet_title, disc=discipline, rev=revision,
-                 fp=file_path, fn=filename, pi=i, pc=page_count, w=int(w), h=int(h),
+                 fp=stored_file_path, fn=filename, pi=i, pc=page_count, w=int(w), h=int(h),
                  bid=resolved_bld_id, bld=buildingName, fl=floorLevel, uid=current_user.get("id"), now=now),
         )
         sheet_rec = execute_one("SELECT * FROM sheets WHERE id=:id", {"id": sheet_id})
@@ -286,7 +367,7 @@ async def upload_image_blueprint(
         raise HTTPException(415, f"Unsupported image type: {upload_file.content_type}. Use PNG, JPEG, TIFF, or WebP.")
 
     resolved_bld_id = _resolve_building_id(buildingId, buildingName)
-    file_path, filename = _save_upload(upload_file)
+    local_file_path, filename, public_url = _save_upload(upload_file)
     base_name = name or Path(upload_file.filename or "Blueprint").stem
     existing_count = len(execute_query("SELECT id FROM sheets WHERE project_id=:pid", {"pid": project_id}))
     sheet_num = f"{sheetPrefix}-{100 + existing_count + 1}"
@@ -297,7 +378,8 @@ async def upload_image_blueprint(
         name_parts.append(floorLevel)
     sheet_name = " — ".join(name_parts)
     sheet_id = f"sht-{uuid.uuid4().hex[:8]}"
-    image_url = f"/uploads/{filename}"
+    image_url = public_url or f"/uploads/{filename}"
+    stored_image_path = public_url or local_file_path
     now = datetime.now(timezone.utc).isoformat()
     execute_write(
         """INSERT INTO projects (id, name, status, created_at)
@@ -312,7 +394,7 @@ async def upload_image_blueprint(
            uploaded_by,created_at,updated_at)
            VALUES (:id,:pid,:num,:name,:disc,:rev,NULL,:ip,:iu,:fn,0,1,1056,816,'1/4\" = 1''-0\"',:bid,:bld,:fl,:uid,:now,:now)""",
         dict(id=sheet_id, pid=project_id, num=sheet_num, name=sheet_name, disc=discipline, rev=revision,
-             ip=file_path, iu=image_url, fn=upload_file.filename, bid=resolved_bld_id, bld=buildingName, fl=floorLevel,
+             ip=stored_image_path, iu=image_url, fn=upload_file.filename, bid=resolved_bld_id, bld=buildingName, fl=floorLevel,
              uid=current_user.get("id"), now=now),
     )
 
@@ -406,15 +488,16 @@ async def upload_revision(
              by=sheet.get("uploaded_by"), notes=sheet.get("change_notes", "Superseded"), now=now),
     )
 
-    file_path, filename = _save_upload(file)
+    local_file_path, filename, public_url = _save_upload(file)
     updates: dict = {"version": new_version, "change_notes": change_notes,
                      "file_name": file.filename, "updated_at": now, "uploaded_by": current_user.get("id")}
     if is_pdf:
-        dims = _get_pdf_page_count_and_dims(file_path)
-        updates.update({"file_path": file_path, "image_path": None, "image_url": None,
+        dims = _get_pdf_page_count_and_dims(local_file_path)
+        updates.update({"file_path": public_url or local_file_path, "image_path": None, "image_url": None,
                          "width_pts": int(dims[0][0]), "height_pts": int(dims[0][1])})
     else:
-        updates.update({"file_path": None, "image_path": file_path, "image_url": f"/uploads/{filename}"})
+        updates.update({"file_path": None, "image_path": public_url or local_file_path,
+                        "image_url": public_url or f"/uploads/{filename}"})
 
     if buildingName:
         updates["building_name"] = buildingName

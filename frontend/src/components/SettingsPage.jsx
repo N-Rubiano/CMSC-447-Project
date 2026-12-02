@@ -648,10 +648,12 @@ export default function SettingsPage({ currentUser, onUpdateUser }) {
               <form onSubmit={handleSaveProfile} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
                   <div>
-                    <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink)', marginBottom: 5 }}>
+                    <label htmlFor="settings-profile-name" style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink)', marginBottom: 5 }}>
                       Full Name
                     </label>
                     <input
+                      id="settings-profile-name"
+                      name="profileName"
                       type="text"
                       value={profileName}
                       onChange={(e) => setProfileName(e.target.value)}
@@ -662,10 +664,12 @@ export default function SettingsPage({ currentUser, onUpdateUser }) {
                   </div>
 
                   <div>
-                    <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink)', marginBottom: 5 }}>
+                    <label htmlFor="settings-profile-phone" style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink)', marginBottom: 5 }}>
                       Phone Number
                     </label>
                     <input
+                      id="settings-profile-phone"
+                      name="profilePhone"
                       type="tel"
                       value={profilePhone}
                       onChange={(e) => setProfilePhone(e.target.value)}
@@ -677,11 +681,13 @@ export default function SettingsPage({ currentUser, onUpdateUser }) {
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
                   <div>
-                    <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink)', marginBottom: 5 }}>
+                    <label htmlFor="settings-profile-email" style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink)', marginBottom: 5 }}>
                       Email Address (Locked)
                     </label>
                     <div style={{ position: 'relative' }}>
                       <input
+                        id="settings-profile-email"
+                        name="profileEmail"
                         type="email"
                         value={currentUser?.email || 'uw61778@umbc.edu'}
                         disabled
@@ -693,10 +699,12 @@ export default function SettingsPage({ currentUser, onUpdateUser }) {
                   </div>
 
                   <div>
-                    <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink)', marginBottom: 5 }}>
+                    <label htmlFor="settings-profile-org" style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink)', marginBottom: 5 }}>
                       Assigned Organization
                     </label>
                     <input
+                      id="settings-profile-org"
+                      name="profileOrganization"
                       type="text"
                       value={currentUser?.company || 'UMBC Facility Operations'}
                       disabled

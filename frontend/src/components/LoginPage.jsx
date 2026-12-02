@@ -168,6 +168,7 @@ export default function LoginPage({ onLogin, onLegalPage, onBackToLanding }) {
                 <Mail size={16} className="login-input-icon" aria-hidden="true" />
                 <input
                   id="login-email"
+                  name="email"
                   type="text"
                   autoComplete="username"
                   className="input-field login-input"
@@ -188,6 +189,7 @@ export default function LoginPage({ onLogin, onLegalPage, onBackToLanding }) {
                 <Lock size={16} className="login-input-icon" aria-hidden="true" />
                 <input
                   id="login-password"
+                  name="password"
                   type="password"
                   autoComplete="current-password"
                   className="input-field login-input"
@@ -204,6 +206,7 @@ export default function LoginPage({ onLogin, onLegalPage, onBackToLanding }) {
               <label htmlFor="save-password-toggle" className="login-remember-label">
                 <input
                   id="save-password-toggle"
+                  name="savePassword"
                   type="checkbox"
                   checked={savePassword}
                   onChange={(e) => setSavePassword(e.target.checked)}

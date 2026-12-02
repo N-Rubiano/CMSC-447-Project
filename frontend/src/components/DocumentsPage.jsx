@@ -263,6 +263,9 @@ export default function DocumentsPage({ onNavigateBlueprintWithSheet, onUploadBl
           <div style={{ position: 'relative', flex: '1 1 220px', minWidth: 0, maxWidth: '100%' }}>
             <Search size={16} color="var(--text-muted)" style={{ position: 'absolute', left: 12, top: 12 }} />
             <input
+              id="documents-search-input"
+              name="documentsSearch"
+              aria-label="Search documents by title or uploader"
               type="text"
               placeholder="Search documents by title or uploader..."
               value={searchQuery}

@@ -493,6 +493,8 @@ function BuildingFloorSelector({
               <Search size={14} color="var(--text-muted)" aria-hidden="true" />
               <input
                 ref={searchRef}
+                id="building-search-input"
+                name="buildingSearch"
                 type="text"
                 className="sel-search__input"
                 value={query}
@@ -654,6 +656,7 @@ function BuildingFloorSelector({
 export default function AppShell({
   activeModule,
   onNavigate,
+  onBrandClick,
   // UMBC building & floor selection
   selectedBuildingId,
   selectedFloorId,
@@ -715,9 +718,9 @@ export default function AppShell({
           <button
             type="button"
             className="topbar__brand"
-            onClick={() => onNavigate('dashboard')}
-            title="Go to Dashboard"
-            aria-label="PunchList Pro — Go to Dashboard"
+            onClick={() => (onBrandClick ? onBrandClick() : onNavigate('dashboard'))}
+            title="Go to Default Dashboard"
+            aria-label="PunchList Pro — Go to Default Dashboard"
           >
             <div className="topbar__logo">
               <HardHat size={19} color="#FFFFFF" strokeWidth={2.4} aria-hidden="true" />
