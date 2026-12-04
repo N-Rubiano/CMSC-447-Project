@@ -60,6 +60,7 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
   const [lightboxZoom, setLightboxZoom] = useState(1);
   const [stageFilter, setStageFilter] = useState('all'); // 'all' | 'progress' | 'issue' | 'resolved'
   const [serverPhotos, setServerPhotos] = useState([]);
+  const [brokenPhotoIds, setBrokenPhotoIds] = useState({});
 
   useEffect(() => {
     let active = true;
@@ -350,19 +351,26 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
               }}
             >
               {/* Image Frame */}
-              <div style={{ position: 'relative', aspectRatio: '16 / 10', backgroundColor: 'var(--surface-muted)', overflow: 'hidden' }}>
-                <img
-                  className="photo-card__img"
-                  src={photo.url}
-                  alt={photo.title}
-                  style={{
-                    width: '100%',
-                    height: '100%',
-                    objectFit: 'cover',
-                    display: 'block',
-                    transition: 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)'
-                  }}
-                />
+              <div style={{ position: 'relative', aspectRatio: '16 / 10', backgroundColor: 'var(--surface-muted)', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                {brokenPhotoIds[photo.id] ? (
+                  <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 500 }}>
+                    Photo file unavailable on server
+                  </span>
+                ) : (
+                  <img
+                    className="photo-card__img"
+                    src={photo.url}
+                    alt={photo.title}
+                    onError={() => setBrokenPhotoIds((prev) => ({ ...prev, [photo.id]: true }))}
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'cover',
+                      display: 'block',
+                      transition: 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)'
+                    }}
+                  />
+                )}
 
                 {/* Top Badges */}
                 <div style={{

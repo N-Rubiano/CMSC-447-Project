@@ -31,7 +31,7 @@ from fastapi.responses import StreamingResponse
 
 from ..auth import get_current_user
 from ..database import add_audit_log, execute_one, execute_query, execute_write, get_audit_logs, settings
-from ..permissions import can_user_access_project
+from ..permissions import can_user_access_project, has_permission
 from ..services.task_validator import (
     CSV_COLUMN_SPEC,
     get_all_subcontractors,
@@ -61,7 +61,7 @@ except Exception:
 # ---------------------------------------------------------------------------
 
 def can_write_task(user: dict) -> bool:
-    return user.get("role") in ("admin", "general_contractor", "power_collaborator")
+    return has_permission(user, "task.manage")
 
 
 def resolve_task(task_id: str) -> Optional[dict]:
@@ -121,8 +121,8 @@ def list_subcontractors(current_user: dict = Depends(get_current_user)):
 
 @router.post("/api/subcontractors", status_code=201)
 async def register_subcontractor(body: dict, current_user: dict = Depends(get_current_user)):
-    if current_user.get("role") not in ("admin", "general_contractor"):
-        raise HTTPException(403, "Only Admins and General Contractors can register subcontractors.")
+    if not has_permission(current_user, "task.manage"):
+        raise HTTPException(403, "Your role does not have permission to register subcontractors.")
 
     name = (body.get("name") or "").strip()
     initials = (body.get("initials") or "").strip()
@@ -154,7 +154,7 @@ async def register_subcontractor(body: dict, current_user: dict = Depends(get_cu
 
 @router.patch("/api/subcontractors/{sub_id}")
 async def update_subcontractor(sub_id: str, body: dict, current_user: dict = Depends(get_current_user)):
-    if current_user.get("role") not in ("admin", "general_contractor"):
+    if not has_permission(current_user, "task.manage"):
         raise HTTPException(403, "Forbidden.")
     existing = execute_one("SELECT * FROM subcontractors WHERE id=:id", {"id": sub_id})
     if not existing:
@@ -177,7 +177,7 @@ async def update_subcontractor(sub_id: str, body: dict, current_user: dict = Dep
 
 @router.delete("/api/subcontractors/{sub_id}")
 async def delete_subcontractor(sub_id: str, current_user: dict = Depends(get_current_user)):
-    if current_user.get("role") != "admin":
+    if not has_permission(current_user, "system.admin") and not has_permission(current_user, "pin.delete"):
         raise HTTPException(403, "Only Admins can remove subcontractors.")
     sub = execute_one("SELECT * FROM subcontractors WHERE id=:id", {"id": sub_id})
     if not sub:
@@ -579,8 +579,8 @@ async def import_csv(
     csv: UploadFile = File(...),
     current_user: dict = Depends(get_current_user),
 ):
-    if current_user.get("role") not in ("admin", "general_contractor"):
-        raise HTTPException(403, "Only Admins and General Contractors can bulk import tasks.")
+    if not has_permission(current_user, "task.manage"):
+        raise HTTPException(403, "Your role does not have permission to bulk import tasks.")
 
     content = csv.file.read().decode("utf-8", errors="replace")
     reader = csv_module.DictReader(io.StringIO(content))

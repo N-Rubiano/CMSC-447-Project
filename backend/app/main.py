@@ -83,7 +83,7 @@ if FRONTEND_DIST.exists():
 # Register routers
 # ---------------------------------------------------------------------------
 
-from .routers import auth, users, companies, projects, sheets, pins, markups, reports, sync, tasks, documents, audit_logs, team
+from .routers import auth, users, companies, projects, sheets, pins, markups, reports, sync, tasks, documents, audit_logs, team, rbac
 
 app.include_router(auth.router)
 app.include_router(users.router)
@@ -98,6 +98,7 @@ app.include_router(tasks.router)
 app.include_router(documents.router)
 app.include_router(audit_logs.router)
 app.include_router(team.router)
+app.include_router(rbac.router)
 
 # ---------------------------------------------------------------------------
 # SPA catch-all (serve frontend index.html for non-API routes)

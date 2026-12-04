@@ -3,7 +3,8 @@ import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
 // ── Critical path: load these synchronously (needed for first paint) ────────
 import { api, getSocket } from './services/api';
 import { supabase } from './services/supabase';
-import { hasCapability } from './data/rbac';
+import { hasCapability, hydrateRolePermissions } from './data/rbac';
+import { normalizePin, normalizePinComment, normalizePinHistoryEntry } from './utils/pinNormalize';
 
 // ── Lazy-loaded pages: each becomes its own JS chunk ───────────────────────
 // Chunks only download when the user first visits that section.
@@ -185,6 +186,9 @@ export default function App() {
     setIsAuthenticated(false);
     setPublicView('landing');
     setSelectedPinId(null);
+    setProjectDocuments([]);
+    setSheets([]);
+    setPunchItems([]);
     setCurrentUser(DEMO_USER);
     try {
       localStorage.removeItem('punchlist_user');
@@ -219,6 +223,7 @@ export default function App() {
   // PUNCH LIST & APP DATA STATE
   // -------------------------------------------------------------
   const [punchItems, setPunchItems] = useState(INITIAL_PUNCH_ITEMS);
+  const [projectDocuments, setProjectDocuments] = useState([]);
   const [selectedPinId, setSelectedPinId] = useState(() => parseLocationRoute().pinId);
 
   // -------------------------------------------------------------
@@ -263,9 +268,6 @@ export default function App() {
       return false;
     }
   });
-  const canExportProject = ['admin', 'general_contractor', 'architect', 'owner'].includes(
-    (currentUser?.role || '').toLowerCase()
-  );
   const [blueprintModalMode, setBlueprintModalMode] = useState('new'); // 'new' | 'version'
   const [blueprintTargetSheet, setBlueprintTargetSheet] = useState(null);
 
@@ -329,6 +331,13 @@ export default function App() {
       }
     }
     loadProjects();
+    api.getRolePermissions()
+      .then((res) => {
+        if (Array.isArray(res?.permissions)) {
+          hydrateRolePermissions(res.permissions);
+        }
+      })
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated, currentUser?.isDemo]);
 
@@ -340,9 +349,10 @@ export default function App() {
     let active = true;
     async function loadProjectWorkspace() {
       const pId = activeProject.id;
-      const [sheetsRes, pinsRes] = await Promise.allSettled([
+      const [sheetsRes, pinsRes, docsRes] = await Promise.allSettled([
         api.getSheets(pId),
         api.getAllProjectPins(pId),
+        api.getDocuments({ project_id: pId }),
       ]);
       if (!active) return;
 
@@ -378,16 +388,23 @@ export default function App() {
       if (pinsRes.status === 'fulfilled') {
         const dbPins = pinsRes.value;
         if (Array.isArray(dbPins)) {
+          const normalizedDbPins = dbPins.map(normalizePin);
           setPunchItems(prev => {
-            const dbIds = new Set(dbPins.map(p => p.id));
-            const offlinePending = prev.filter(
-              p => p.is_offline_pending && !dbIds.has(p.id)
-            );
-            return [...dbPins, ...offlinePending];
+            const dbIds = new Set(normalizedDbPins.map(p => p.id));
+            const offlinePending = prev
+              .filter(p => p.is_offline_pending && !dbIds.has(p.id))
+              .map(normalizePin);
+            return [...normalizedDbPins, ...offlinePending];
           });
         }
       } else {
         console.warn('Could not load punch items from database:', pinsRes.reason);
+      }
+
+      if (docsRes.status === 'fulfilled' && Array.isArray(docsRes.value)) {
+        setProjectDocuments(docsRes.value);
+      } else {
+        setProjectDocuments([]);
       }
     }
     loadProjectWorkspace();
@@ -484,17 +501,31 @@ export default function App() {
     };
 
     const handlePinCreated = (data) => {
+      if (data?.id && (!data?.project_id || !activeProject?.id || data.project_id === activeProject.id)) {
+        const norm = normalizePin(data);
+        setPunchItems(prev => {
+          if (prev.some(p => p.id === norm.id)) {
+            return prev.map(p => (p.id === norm.id ? normalizePin({ ...p, ...norm }) : p));
+          }
+          return [norm, ...prev];
+        });
+      }
+      const normData = data ? normalizePin(data) : data;
       addAuditLog({
         category: 'Assignments',
         action: 'Punch Assigned',
-        details: `Punch item "${data?.title || data?.id}" assigned to ${data?.assignee || data?.trade || 'contractor'}`,
-        target: data?.item_number || data?.id || 'Punch',
-        actor: data?.created_by_name || 'Inspector',
+        details: `Punch item "${normData?.title || normData?.id}" assigned to ${normData?.assignee || normData?.trade || 'contractor'}`,
+        target: normData?.item_number || normData?.id || 'Punch',
+        actor: normData?.created_by_name || 'Inspector',
         skipServer: true
       });
     };
 
     const handlePinUpdated = (data) => {
+      if (data?.id && (!data?.project_id || !activeProject?.id || data.project_id === activeProject.id)) {
+        const norm = normalizePin(data);
+        setPunchItems(prev => prev.map(p => (p.id === norm.id ? normalizePin({ ...p, ...norm }) : p)));
+      }
       addAuditLog({
         category: 'Status',
         action: 'Status Transition',
@@ -505,6 +536,51 @@ export default function App() {
       });
     };
 
+    const handleDocumentCreated = (doc) => {
+      if (doc?.id && (!doc.project_id || !activeProject?.id || doc.project_id === activeProject.id)) {
+        setProjectDocuments(prev => (prev.some(d => d.id === doc.id) ? prev : [doc, ...prev]));
+      }
+    };
+
+    const handleDocumentDeleted = (payload) => {
+      if (payload?.id) {
+        setProjectDocuments(prev => prev.filter(d => d.id !== payload.id));
+      }
+    };
+
+    const handlePhotoAdded = (payload) => {
+      const pinId = payload?.pinId;
+      const photo = payload?.photo;
+      if (!pinId || !photo) return;
+      if (payload?.projectId && activeProject?.id && payload.projectId !== activeProject.id) return;
+      setPunchItems(prev => prev.map(p => {
+        if (p.id !== pinId) return p;
+        const existing = Array.isArray(p.photos) ? p.photos : [];
+        if (photo.id && existing.some(ph => typeof ph === 'object' && ph.id === photo.id)) return p;
+        return { ...p, photos: [...existing, photo] };
+      }));
+    };
+
+    const handleCommentAdded = (payload) => {
+      const pinId = payload?.pinId;
+      const rawComment = payload?.comment;
+      if (!pinId || !rawComment) return;
+      if (payload?.projectId && activeProject?.id && payload.projectId !== activeProject.id) return;
+      const normComment = normalizePinComment(rawComment);
+      setPunchItems(prev => prev.map(p => {
+        if (p.id !== pinId) return p;
+        const existing = Array.isArray(p.comments) ? p.comments : [];
+        if (normComment.id && existing.some(c => c.id === normComment.id)) return p;
+        return { ...p, comments: [...existing, normComment] };
+      }));
+    };
+
+    const handleRbacUpdated = (payload) => {
+      if (Array.isArray(payload?.permissions)) {
+        hydrateRolePermissions(payload.permissions);
+      }
+    };
+
     socket.on('audit:log', handleAuditLogSocket);
     socket.on('project:created', handleProjectCreated);
     socket.on('sheets:uploaded', handleSheetsSocket);
@@ -513,6 +589,11 @@ export default function App() {
     socket.on('task:created', handlePinCreated);
     socket.on('pin:updated', handlePinUpdated);
     socket.on('task:status', handlePinUpdated);
+    socket.on('document:created', handleDocumentCreated);
+    socket.on('document:deleted', handleDocumentDeleted);
+    socket.on('photo:added', handlePhotoAdded);
+    socket.on('comment:added', handleCommentAdded);
+    socket.on('rbac:updated', handleRbacUpdated);
 
     return () => {
       socket.off('audit:log', handleAuditLogSocket);
@@ -523,8 +604,13 @@ export default function App() {
       socket.off('task:created', handlePinCreated);
       socket.off('pin:updated', handlePinUpdated);
       socket.off('task:status', handlePinUpdated);
+      socket.off('document:created', handleDocumentCreated);
+      socket.off('document:deleted', handleDocumentDeleted);
+      socket.off('photo:added', handlePhotoAdded);
+      socket.off('comment:added', handleCommentAdded);
+      socket.off('rbac:updated', handleRbacUpdated);
     };
-  }, [addAuditLog]);
+  }, [addAuditLog, activeProject?.id]);
 
   const handleSheetsUploaded = (uploadedList) => {
     if (!uploadedList || uploadedList.length === 0) return;
@@ -944,7 +1030,7 @@ export default function App() {
     api.updatePinStatus(punchId, newStatus).then(updated => {
       // Reconcile with the actual persisted data returned by the server
       if (updated && updated.id) {
-        setPunchItems(prev => prev.map(p => p.id === punchId ? { ...p, ...updated } : p));
+        setPunchItems(prev => prev.map(p => p.id === punchId ? normalizePin({ ...p, ...updated }) : p));
       }
     }).catch(err => {
       console.warn('Could not update punch status in DB — rolling back:', err);
@@ -971,36 +1057,78 @@ export default function App() {
     handleUpdatePunchStatus(punchId, 'Resolved');
   };
 
-  const handleAddComment = (punchId, commentText) => {
+  const handleHydratePinDetails = useCallback(async (pinId) => {
+    if (!pinId) return;
+    try {
+      const fullPin = await api.getPin(pinId);
+      if (!fullPin || !fullPin.id) return;
+      setPunchItems(prev =>
+        prev.map(p => (p.id === pinId ? normalizePin({ ...p, ...fullPin }) : p))
+      );
+    } catch (err) {
+      console.warn('Could not refresh punch details:', err);
+    }
+  }, []);
+
+  const handleAddComment = async (punchId, commentText) => {
+    const tempId = `temp-cmt-${Date.now()}`;
+    const optimisticComment = normalizePinComment({
+      id: tempId,
+      author: currentUser?.name || 'Field Inspector',
+      role: currentUser?.role || 'inspector',
+      text: commentText,
+      time: 'Just now'
+    });
+
     setPunchItems(prev => prev.map(p => {
       if (p.id !== punchId) return p;
-      const newComment = {
-        id: `c-${Date.now()}`,
-        author: currentUser.name,
-        role: currentUser.role,
-        text: commentText,
-        time: 'Just now'
-      };
       return {
         ...p,
-        comments: [...(p.comments || []), newComment]
+        comments: [...(Array.isArray(p.comments) ? p.comments : []), optimisticComment]
       };
     }));
 
-    api.addComment(punchId, { body: commentText }).catch(err => {
-      console.warn('Could not save comment to DB:', err);
-    });
+    try {
+      const saved = await api.addComment(punchId, { body: commentText });
+      const normSaved = normalizePinComment(saved || {});
+      const normHist = normalizePinHistoryEntry({
+        action: 'COMMENT_ADDED',
+        by: currentUser?.name || 'Field Inspector',
+        details: commentText.slice(0, 60),
+        time: 'Just now',
+      });
+      setPunchItems(prev => prev.map(p => {
+        if (p.id !== punchId) return p;
+        const currentComments = Array.isArray(p.comments) ? p.comments : [];
+        const withoutTemp = currentComments.filter(c => c.id !== tempId);
+        const alreadySaved = normSaved.id && withoutTemp.some(c => c.id === normSaved.id);
+        const nextComments = alreadySaved ? withoutTemp : [...withoutTemp, normSaved];
+        const nextHistory = [normHist, ...(Array.isArray(p.history) ? p.history : [])];
+        return { ...p, comments: nextComments, history: nextHistory };
+      }));
 
-    addAuditLog({
-      category: 'Assignments',
-      action: 'Observation Note',
-      details: `Comment added to punch item "${punchId}"`,
-      target: punchId,
-      actor: currentUser?.name || 'Field Inspector',
-      role: currentUser?.role || 'Operations',
-      projectId: activeProject?.id,
-      pinId: punchId
-    });
+      addAuditLog({
+        category: 'Assignments',
+        action: 'Observation Note',
+        details: `Comment added to punch item "${punchId}"`,
+        target: punchId,
+        actor: currentUser?.name || 'Field Inspector',
+        role: currentUser?.role || 'Operations',
+        projectId: activeProject?.id,
+        pinId: punchId
+      });
+      return normSaved;
+    } catch (err) {
+      // Roll back optimistic comment on failure so UI reflects persisted DB state
+      setPunchItems(prev => prev.map(p => {
+        if (p.id !== punchId) return p;
+        return {
+          ...p,
+          comments: (Array.isArray(p.comments) ? p.comments : []).filter(c => c.id !== tempId)
+        };
+      }));
+      throw err;
+    }
   };
 
   const handleUploadPinPhoto = async (pinId, file, { type = 'progress', caption = '' } = {}) => {
@@ -1011,14 +1139,21 @@ export default function App() {
     formData.append('caption', caption || `${type === 'progress' ? 'Progress' : type === 'resolved' ? 'Completion' : 'Inspection'} photo`);
 
     const uploaded = await api.uploadPhoto(pinId, formData);
+    const normHist = normalizePinHistoryEntry({
+      action: 'PHOTO_UPLOADED',
+      by: currentUser?.name || 'Field Inspector',
+      details: caption || `Photo attached: ${type}`,
+      time: 'Just now',
+    });
     setPunchItems((prev) =>
       prev.map((p) => {
         if (p.id !== pinId) return p;
         const existing = Array.isArray(p.photos) ? p.photos : [];
-        if (uploaded?.id && existing.some((ph) => typeof ph === 'object' && ph.id === uploaded.id)) {
-          return p;
-        }
-        return { ...p, photos: [...existing, uploaded] };
+        const nextPhotos = uploaded?.id && existing.some((ph) => typeof ph === 'object' && ph.id === uploaded.id)
+          ? existing
+          : [...existing, uploaded];
+        const nextHistory = [normHist, ...(Array.isArray(p.history) ? p.history : [])];
+        return { ...p, photos: nextPhotos, history: nextHistory };
       })
     );
 
@@ -1041,6 +1176,26 @@ export default function App() {
     setIsNewPunchModalOpen(true);
   };
 
+  const handleAssignPunch = useCallback(async (punchId, payload) => {
+    const updated = await api.assignPin(punchId, payload);
+    const norm = normalizePin(updated);
+    setPunchItems(prev =>
+      prev.map(p => (p.id === punchId ? normalizePin({ ...p, ...norm }) : p))
+    );
+    addAuditLog({
+      category: 'Assignments',
+      action: 'Punch Reassigned',
+      details: `Punch item "${norm.title || punchId}" assigned to ${norm.assignee || 'contractor'}`,
+      target: norm.item_number || punchId,
+      actor: currentUser?.name || 'Field Inspector',
+      role: currentUser?.role || 'Inspector',
+      company: currentUser?.company || 'Apex Construction GC',
+      projectId: activeProject?.id,
+      pinId: punchId
+    });
+    return norm;
+  }, [addAuditLog, currentUser, activeProject?.id]);
+
   const handleAddNewPunch = async (newPunch) => {
     if (!canDropPins) return;
     const projectId = activeProject?.id || 'proj-1';
@@ -1053,13 +1208,13 @@ export default function App() {
       grid_location: newPunch.gridLocation || newPunch.grid_location || null,
     });
 
-    const savedPin = {
+    const savedPin = normalizePin({
       ...newPunch,
       ...persistedPin,
       sheetId: persistedPin?.sheet_id || targetSheetId,
       gridLocation: persistedPin?.grid_location || newPunch.gridLocation,
       is_offline_pending: false,
-    };
+    });
 
     setPendingPunchDraft(null);
     setPunchItems(prev => [savedPin, ...prev.filter(p => p.id !== savedPin.id)]);
@@ -1105,7 +1260,9 @@ export default function App() {
   };
 
   const handleNavigateBlueprintWithSheet = (sheetRef) => {
-    const target = sheets.find(s => s.number === sheetRef);
+    const target = typeof sheetRef === 'object' && sheetRef !== null
+      ? sheetRef
+      : sheets.find(s => s.id === sheetRef || s.sheet_number === sheetRef || s.number === sheetRef);
     if (target) {
       setActiveSheet(target);
     }
@@ -1128,6 +1285,18 @@ export default function App() {
   );
   const canEditDocs = React.useMemo(
     () => !isDemoMode && hasCapability(currentUser?.role, 'editDocs'),
+    [isDemoMode, currentUser?.role, rbacVersion]
+  );
+  const canManageBlueprints = React.useMemo(
+    () => !isDemoMode && hasCapability(currentUser?.role, 'manageBlueprints'),
+    [isDemoMode, currentUser?.role, rbacVersion]
+  );
+  const canApprovePunches = React.useMemo(
+    () => !isDemoMode && hasCapability(currentUser?.role, 'approvePunches'),
+    [isDemoMode, currentUser?.role, rbacVersion]
+  );
+  const canExportProject = React.useMemo(
+    () => !isDemoMode && hasCapability(currentUser?.role, 'exportReports'),
     [isDemoMode, currentUser?.role, rbacVersion]
   );
 
@@ -1259,10 +1428,10 @@ export default function App() {
                 setNewPunchCoords({ x_pct: 50.0, y_pct: 50.0, gridLocation: 'D-3' });
                 setIsNewPunchModalOpen(true);
               } : undefined}
-              onUploadBlueprint={canEditDocs ? () => handleOpenUploadBlueprint('new') : undefined}
+              onUploadBlueprint={canManageBlueprints ? () => handleOpenUploadBlueprint('new') : undefined}
               onExportProject={isDemoMode ? undefined : (canExportProject ? () => setIsExportModalOpen(true) : undefined)}
               onSelectPunch={isDemoMode ? undefined : handleSelectPunchFromAnywhere}
-              onApprovePunch={isDemoMode ? undefined : handleApprovePunch}
+              onApprovePunch={canApprovePunches ? handleApprovePunch : undefined}
               onSignIn={isDemoMode ? () => { handleLogout(); setPublicView('login'); } : undefined}
               currentUser={currentUser}
             />
@@ -1322,13 +1491,15 @@ export default function App() {
               onSelectPin={(pin) => setSelectedPinId(pin.id)}
               onCloseDrawer={() => setSelectedPinId(null)}
               onUpdatePunchStatus={handleUpdatePunchStatus}
+              onAssignPunch={handleAssignPunch}
+              onHydratePin={handleHydratePinDetails}
               onAddComment={handleAddComment}
               onUploadPinPhoto={handleUploadPinPhoto}
               onOpenPhotoLightbox={(photoMeta) => {
                 setActiveModule('photos');
               }}
               onCreatePinAtCoords={canDropPins ? handleCreatePinAtCoords : undefined}
-              onOpenUploadModal={canEditDocs ? (mode, target) => handleOpenUploadBlueprint(mode, target) : undefined}
+              onOpenUploadModal={canManageBlueprints ? (mode, target) => handleOpenUploadBlueprint(mode, target) : undefined}
               onExportProject={canExportProject ? () => setIsExportModalOpen(true) : undefined}
               currentUser={currentUser}
               requestedTool={blueprintViewerTool}
@@ -1341,8 +1512,13 @@ export default function App() {
         {!isDemoMode && activeModule === 'documents' && (
           <Suspense fallback={<PageLoader />}>
             <DocumentsPage
+              projectId={activeProject?.id}
+              documents={projectDocuments}
+              sheets={sheets}
+              onDocumentsChange={setProjectDocuments}
+              canManageDocuments={canEditDocs}
               onNavigateBlueprintWithSheet={handleNavigateBlueprintWithSheet}
-              onUploadBlueprint={canEditDocs ? () => handleOpenUploadBlueprint('new') : undefined}
+              onUploadBlueprint={canManageBlueprints ? () => handleOpenUploadBlueprint('new') : undefined}
             />
           </Suspense>
         )}
@@ -1403,7 +1579,7 @@ export default function App() {
               onClose={() => setIsQuickSearchOpen(false)}
               punchItems={punchItems}
               sheets={sheets}
-              documents={DOCUMENTS}
+              documents={projectDocuments}
               teamMembers={[]}
               onSelectPunch={handleSelectPunchFromAnywhere}
               onSelectSheet={(sheet) => {
@@ -1458,7 +1634,7 @@ export default function App() {
         )}
 
         {/* Blueprint Upload Modal */}
-        {canEditDocs && isBlueprintUploadOpen && (
+        {canManageBlueprints && isBlueprintUploadOpen && (
           <Suspense fallback={null}>
             <BlueprintUploadModal
               projectId={activeProject?.id}

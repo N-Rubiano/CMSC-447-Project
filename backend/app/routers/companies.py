@@ -8,6 +8,7 @@ from typing import Optional
 
 from ..auth import get_current_user
 from ..database import execute_query, execute_one, execute_write, settings
+from ..permissions import has_permission
 from ..sio import sio
 
 router = APIRouter(prefix="/api/companies", tags=["companies"])
@@ -40,7 +41,7 @@ def list_subcontractors(company_id: str, current_user: dict = Depends(get_curren
 
 @router.post("", status_code=201)
 async def create_company(body: CompanyCreate, current_user: dict = Depends(get_current_user)):
-    if current_user.get("role") not in ("admin", "general_contractor"):
+    if not has_permission(current_user, "company.manage"):
         raise HTTPException(403, "Only Administrators or General Contractors can add companies.")
     if not body.name.strip():
         raise HTTPException(400, "Company name is required")
@@ -74,7 +75,7 @@ async def create_company(body: CompanyCreate, current_user: dict = Depends(get_c
 
 @router.patch("/{company_id}")
 async def update_company(company_id: str, body: dict, current_user: dict = Depends(get_current_user)):
-    if current_user.get("role") not in ("admin", "general_contractor"):
+    if not has_permission(current_user, "company.manage"):
         raise HTTPException(403, "Only Administrators or General Contractors can update companies.")
     existing = execute_one("SELECT * FROM companies WHERE id=:id", {"id": company_id})
     if not existing:
@@ -95,7 +96,7 @@ async def update_company(company_id: str, body: dict, current_user: dict = Depen
 
 @router.delete("/{company_id}")
 async def delete_company(company_id: str, current_user: dict = Depends(get_current_user)):
-    if current_user.get("role") != "admin":
+    if not has_permission(current_user, "system.admin") and not has_permission(current_user, "pin.delete"):
         raise HTTPException(403, "Only Administrators can remove companies.")
     existing = execute_one("SELECT * FROM companies WHERE id=:id", {"id": company_id})
     if not existing:

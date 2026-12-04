@@ -73,4 +73,59 @@ describe('Dashboard Row Export', () => {
       });
     });
   });
+
+  it('displays assigned company and person without showing false Unassigned labels', () => {
+    const punches = [
+      {
+        id: 'pin-co-only',
+        item_number: 101,
+        title: 'Testing',
+        room_location: 'Dont know',
+        discipline: 'electrical',
+        priority: 'High',
+        status: 'Open',
+        assigned_to_company: 'Metro Plumbing',
+        due_date: '2026-12-15',
+      },
+      {
+        id: 'pin-person-and-co',
+        item_number: 102,
+        title: 'Breaker Labeling',
+        room_location: 'Rom 202',
+        discipline: 'electrical',
+        priority: 'High',
+        status: 'Open',
+        assigned_to_name: 'Marcus Vance',
+        assigned_subcontractor_name: 'Mechanical Partners Inc (HVAC & Plumbing)',
+        due_date: '2026-12-18',
+      },
+      {
+        id: 'pin-truly-unassigned',
+        item_number: 103,
+        title: 'Unassigned Check',
+        room_location: 'Corridor',
+        discipline: 'architectural',
+        priority: 'Low',
+        status: 'Open',
+        due_date: '2026-12-20',
+      },
+    ];
+
+    render(<Dashboard project={baseProps.project} punchItems={punches} />);
+
+    // Metro Plumbing (company-only pin) renders Metro Plumbing cleanly, never false Unassigned
+    expect(screen.getByText('Metro Plumbing')).toBeInTheDocument();
+    expect(screen.getByText('Marcus Vance')).toBeInTheDocument();
+    expect(screen.getByText('Mechanical Partners Inc (HVAC & Plumbing)')).toBeInTheDocument();
+
+    // Only the truly unassigned item (#103) shows Unassigned
+    expect(screen.getAllByText('Unassigned')).toHaveLength(1);
+    expect(screen.queryByText('Trade Partner')).not.toBeInTheDocument();
+
+    // Filtering by person name or company name matches properly
+    const filterInput = screen.getByPlaceholderText(/Filter by title, trade, assignee/i);
+    fireEvent.change(filterInput, { target: { value: 'Metro Plumbing' } });
+    expect(screen.getByText('Testing')).toBeInTheDocument();
+    expect(screen.queryByText('Breaker Labeling')).not.toBeInTheDocument();
+  });
 });

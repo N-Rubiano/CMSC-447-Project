@@ -255,6 +255,12 @@ CREATE TABLE IF NOT EXISTS documents (
     uploaded_by_id TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+CREATE TABLE IF NOT EXISTS role_permissions (
+    role TEXT PRIMARY KEY,
+    permissions_json TEXT NOT NULL,
+    updated_by TEXT,
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 CREATE INDEX IF NOT EXISTS idx_sheets_project_id ON sheets(project_id);
 CREATE INDEX IF NOT EXISTS idx_pins_project_id ON pins(project_id);
@@ -452,6 +458,12 @@ CREATE TABLE IF NOT EXISTS documents (
     uploaded_by TEXT,
     uploaded_by_id TEXT,
     created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS role_permissions (
+    role TEXT PRIMARY KEY,
+    permissions_json TEXT NOT NULL,
+    updated_by TEXT,
+    updated_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_sheets_project_id ON sheets(project_id);
 CREATE INDEX IF NOT EXISTS idx_pins_project_id ON pins(project_id);
@@ -663,6 +675,14 @@ def init_db():
                 if not migrated:
                     _run_migrations(conn)
                     conn.execute(text("INSERT INTO _schema_migrations (version) VALUES ('v3_onboarding') ON CONFLICT DO NOTHING"))
+                conn.execute(text("""
+                    CREATE TABLE IF NOT EXISTS role_permissions (
+                        role TEXT PRIMARY KEY,
+                        permissions_json TEXT NOT NULL,
+                        updated_by TEXT,
+                        updated_at TIMESTAMPTZ DEFAULT NOW()
+                    )
+                """))
             else:
                 has_users = conn.execute(text(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users' LIMIT 1"
@@ -698,6 +718,14 @@ def init_db():
                         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_users_invitation_token ON users(invitation_token)"))
                     except Exception:
                         pass
+                    conn.execute(text("""
+                        CREATE TABLE IF NOT EXISTS role_permissions (
+                            role TEXT PRIMARY KEY,
+                            permissions_json TEXT NOT NULL,
+                            updated_by TEXT,
+                            updated_at TEXT DEFAULT (datetime('now'))
+                        )
+                    """))
                     conn.commit()
     except Exception as e:
         if settings.use_postgres:

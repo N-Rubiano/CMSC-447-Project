@@ -9,6 +9,7 @@ import {
 } from '../data/umbcBuildings';
 import { renderPdfToCanvas, drawCadArchitecturalPlan } from '../services/pdfRenderer';
 import { computeGridLocation } from '../utils/blueprintCoords';
+import { fetchAssignablePartners } from '../utils/pinNormalize';
 import { api } from '../services/api';
 
 export default function NewPunchModal({
@@ -88,36 +89,8 @@ export default function NewPunchModal({
 
     async function loadContractors() {
       try {
-        const team = await api.getTeam();
-        if (!active || !Array.isArray(team)) return;
-
-        const list = [];
-        const seen = new Set();
-
-        for (const u of team) {
-          if (!u?.id || u.status === 'rejected' || u.status === 'suspended') continue;
-          const role = (u.role || '').toLowerCase();
-          if (role === 'owner') continue;
-          const key = `usr:${u.id}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-
-          const roleLabel =
-            role === 'admin' ? 'Facility Admin' :
-            role === 'general_contractor' ? 'General Contractor' :
-            role === 'sub_contractor' ? 'Trade Subcontractor' :
-            role.replace(/_/g, ' ');
-
-          list.push({
-            id: key,
-            userId: u.id,
-            companyId: u.company_id || null,
-            role,
-            name: u.name || u.email,
-            company: u.organization || u.company || '',
-            trade: u.trade ? `${roleLabel} · ${u.trade}` : roleLabel,
-          });
-        }
+        const list = await fetchAssignablePartners(api);
+        if (!active) return;
 
         if (list.length > 0) {
           setPartners(list);
@@ -348,8 +321,9 @@ export default function NewPunchModal({
 
     const tr = TRADES[trade] || TRADES.AC;
     const resolvedRoom = room.trim() || floorLevel || matchedSheet.floor_level || 'Site';
-    const assigneeName = currentPartner?.name || 'Unassigned';
+    const personName = currentPartner?.name || '';
     const assigneeCompany = currentPartner?.company || '';
+    const assigneeDisplay = personName || assigneeCompany || 'Unassigned';
 
     const newPunch = {
       id: `PL-${Math.floor(1000 + Math.random() * 9000)}`,
@@ -370,9 +344,13 @@ export default function NewPunchModal({
       gridLocation: pinCoords.gridLocation || computeGridLocation(pinCoords.x_pct, pinCoords.y_pct),
       room: resolvedRoom,
       room_location: resolvedRoom,
-      assignee: assigneeName,
+      assignee: assigneeDisplay,
       assigned_to_user_id: currentPartner?.userId || null,
-      assigned_subcontractor_id: currentPartner?.companyId || null,
+      assigned_to_name: personName || null,
+      assigned_subcontractor_id: currentPartner?.role === 'general_contractor' ? null : (currentPartner?.companyId || null),
+      assigned_contractor_id: currentPartner?.role === 'general_contractor' ? (currentPartner?.companyId || null) : null,
+      assigned_subcontractor_name: currentPartner?.role === 'general_contractor' ? null : (assigneeCompany || null),
+      assigned_contractor_name: currentPartner?.role === 'general_contractor' ? (assigneeCompany || null) : null,
       assigned_to_company: assigneeCompany,
       assigneeRole: 'Trade Subcontractor',
       company: assigneeCompany,
@@ -915,11 +893,16 @@ export default function NewPunchModal({
               className="select-field"
             >
               <option value="">Unassigned (Assign Later)</option>
-              {partners.map((tp) => (
-                <option key={tp.id} value={tp.id}>
-                  {tp.name}{tp.company && tp.company !== tp.name ? ` — ${tp.company}` : ''} [{tp.trade}]
-                </option>
-              ))}
+              {partners.map((tp) => {
+                const label = tp.name
+                  ? `${tp.name}${tp.company && tp.company !== tp.name ? ` — ${tp.company}` : ''}`
+                  : tp.company;
+                return (
+                  <option key={tp.id} value={tp.id}>
+                    {label} [{tp.trade}]
+                  </option>
+                );
+              })}
             </select>
           </div>
 

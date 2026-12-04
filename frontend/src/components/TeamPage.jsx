@@ -28,7 +28,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { TRADES } from '../data/mockData';
-import { CANONICAL_ROLES, ROLE_LABELS, ROLE_TO_CATEGORY } from '../data/rbac';
+import { CANONICAL_ROLES, ROLE_LABELS, ROLE_TO_CATEGORY, hasCapability } from '../data/rbac';
 import { api } from '../services/api';
 
 // CANONICAL_ROLES, ROLE_LABELS, and ROLE_TO_CATEGORY are imported from '../data/rbac'
@@ -95,8 +95,8 @@ export default function TeamPage({ currentUser, projects = [] }) {
 
   // Determine permissions based on current user role
   const userRole = currentUser?.role || 'admin';
-  const isAdmin = userRole === 'admin' || userRole === 'Project Executive' || userRole === 'executive';
-  const isGC = userRole === 'general_contractor' || userRole.includes('Contractor') || userRole.includes('Superintendent');
+  const isAdmin = hasCapability(userRole, 'adminSettings') || userRole === 'Project Executive' || userRole === 'executive';
+  const isGC = hasCapability(userRole, 'manageTeam') || userRole.includes('Contractor') || userRole.includes('Superintendent');
 
   // Organizations list (preloaded with standard organizations, merged with DB companies)
   const [availableCompanies, setAvailableCompanies] = useState(STANDARD_ORGANIZATIONS);

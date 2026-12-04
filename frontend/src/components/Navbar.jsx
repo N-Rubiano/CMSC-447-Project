@@ -26,6 +26,7 @@ import {
   X
 } from 'lucide-react';
 import { umbcBuildings, getBuildingById, sheetMatchesBuildingAndFloor } from '../data/umbcBuildings';
+import { hasCapability } from '../data/rbac';
 import './Navbar.css';
 
 export default function Navbar({
@@ -91,7 +92,7 @@ export default function Navbar({
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
-  const canManage = currentUser?.role === 'admin' || currentUser?.role === 'general_contractor';
+  const canManage = hasCapability(currentUser?.role, 'manageBlueprints') || hasCapability(currentUser?.role, 'manageTeam');
 
   // Selected building object
   const selectedBuildingObj = getBuildingById(selectedBuildingId);

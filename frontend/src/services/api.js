@@ -561,13 +561,16 @@ export const api = {
 
   // PHOTOS
   async uploadPhoto(pinId, formData) {
-    const token = getToken();
+    const token = await getToken();
     const res = await fetch(`${BASE_URL}/pins/${pinId}/photos`, {
       method: 'POST',
       headers: token ? { 'Authorization': `Bearer ${token}` } : {},
       body: formData
     });
-    if (!res.ok) throw new Error('Failed to upload photo');
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || err.error || 'Failed to upload photo');
+    }
     return await res.json();
   },
 
@@ -584,7 +587,10 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    if (!res.ok) throw new Error('Failed to post comment');
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || err.error || 'Failed to post comment');
+    }
     return await res.json();
   },
 
@@ -639,9 +645,15 @@ export const api = {
 
   // DOCUMENTS
   async getDocuments(params = {}) {
-    const qs = new URLSearchParams(params).toString();
+    const cleanParams = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    const qs = new URLSearchParams(cleanParams).toString();
     const res = await authFetch(`${BASE_URL}/documents${qs ? '?' + qs : ''}`);
-    if (!res.ok) throw new Error('Failed to fetch documents');
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || err.error || 'Failed to fetch documents');
+    }
     return await res.json();
   },
 
@@ -654,15 +666,54 @@ export const api = {
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: 'Failed to upload document' }));
-      throw new Error(err.error || err.detail || 'Upload failed');
+      throw new Error(err.detail || err.error || 'Upload failed');
     }
     return await res.json();
   },
 
   async deleteDocument(id) {
     const res = await authFetch(`${BASE_URL}/documents/${id}`, { method: 'DELETE' });
-    if (!res.ok) throw new Error('Failed to delete document');
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || err.error || 'Failed to delete document');
+    }
     return await res.json();
+  },
+
+  async openOrDownloadDocument(doc, { download = false } = {}) {
+    if (!doc?.id) throw new Error('Invalid document');
+    const q = download ? '?download=1' : '';
+    const fileUrl = doc.url && doc.url.startsWith('/api/')
+      ? `${API_ORIGIN}${doc.url}${q}`
+      : `${BASE_URL}/documents/${doc.id}/file${q}`;
+    const res = await authFetch(fileUrl);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || err.error || 'Unable to retrieve document file');
+    }
+    const blob = await res.blob();
+    const blobUrl = window.URL.createObjectURL(blob);
+    const filename = doc.file_name || doc.name || 'document';
+    if (download) {
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => window.URL.revokeObjectURL(blobUrl), 1500);
+    } else {
+      const win = window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      if (!win) {
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
+      setTimeout(() => window.URL.revokeObjectURL(blobUrl), 60000);
+    }
   },
 
   // AUDIT LOGS
@@ -687,6 +738,38 @@ export const api = {
     const qs = projectId ? `?project_id=${projectId}` : '';
     const res = await authFetch(`${BASE_URL}/audit-logs${qs}`, { method: 'DELETE' });
     if (!res.ok) throw new Error('Failed to clear audit logs');
+    return await res.json();
+  },
+
+  // RBAC MATRIX
+  async getRolePermissions() {
+    const res = await authFetch(`${BASE_URL}/rbac/permissions`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || err.error || 'Failed to fetch role permissions');
+    }
+    return await res.json();
+  },
+
+  async saveRolePermissions(permissions) {
+    const res = await authFetch(`${BASE_URL}/rbac/permissions`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ permissions })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || err.error || 'Failed to save role permissions');
+    }
+    return await res.json();
+  },
+
+  async resetRolePermissions() {
+    const res = await authFetch(`${BASE_URL}/rbac/permissions/reset`, { method: 'POST' });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || err.error || 'Failed to reset role permissions');
+    }
     return await res.json();
   },
 

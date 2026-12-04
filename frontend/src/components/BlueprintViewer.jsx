@@ -29,6 +29,8 @@ import { TRADES } from '../data/mockData';
 import { hasCapability } from '../data/rbac';
 import { renderPdfToCanvas } from '../services/pdfRenderer';
 import { computeGridLocation } from '../utils/blueprintCoords';
+import { resolvePinAssignee, fetchAssignablePartners, normalizePinComment, normalizePinHistoryEntry } from '../utils/pinNormalize';
+import { api } from '../services/api';
 
 const DISCIPLINE_TO_TRADE = {
   architectural: 'AC',
@@ -69,6 +71,8 @@ export default function BlueprintViewer({
   onSelectPin,
   onCloseDrawer,
   onUpdatePunchStatus,
+  onAssignPunch,
+  onHydratePin,
   onAddComment,
   onUploadPinPhoto,
   onOpenPhotoLightbox,
@@ -95,6 +99,85 @@ export default function BlueprintViewer({
     setImageLoadFailed(false);
     setPdfLoadFailed(false);
   }, [activeSheet?.id, activeSheet?.image_url, pdfUrl]);
+
+  useEffect(() => {
+    setIsReassigning(false);
+    setReassignFeedback('');
+    setCommentError('');
+    setFailedPhotoKeys({});
+    if (selectedPinId && onHydratePin) {
+      onHydratePin(selectedPinId);
+    }
+  }, [selectedPinId, onHydratePin]);
+
+  const canAssignPin = hasCapability(currentUser?.role, 'assignPunches');
+  const canManageBlueprints = Boolean(onOpenUploadModal) && hasCapability(currentUser?.role, 'manageBlueprints');
+  const canUploadPhotos = Boolean(onUploadPinPhoto) && hasCapability(currentUser?.role, 'uploadPhotos');
+  const canPostComments = hasCapability(currentUser?.role, 'postComments');
+  const canUpdateWorkStatus = hasCapability(currentUser?.role, 'updateWorkStatus');
+
+  const handleOpenReassign = async () => {
+    if (!selectedPin) return;
+    if (isReassigning) {
+      setIsReassigning(false);
+      return;
+    }
+    setIsReassigning(true);
+    try {
+      const list = reassignPartners.length > 0 ? reassignPartners : await fetchAssignablePartners(api);
+      setReassignPartners(list);
+      const currentMatch =
+        list.find((p) => selectedPin.assigned_to_user_id && p.userId === selectedPin.assigned_to_user_id) ||
+        list.find((p) => selectedPin.assigned_subcontractor_id && p.companyId === selectedPin.assigned_subcontractor_id) ||
+        list.find((p) => selectedPin.assigned_contractor_id && p.companyId === selectedPin.assigned_contractor_id);
+      setReassignPartnerId(currentMatch ? currentMatch.id : '');
+    } catch (err) {
+      console.warn('Could not load assignable partners:', err);
+    }
+  };
+
+  const handleConfirmReassign = async () => {
+    if (!selectedPin || isSavingReassign) return;
+    setIsSavingReassign(true);
+    try {
+      const partner = reassignPartners.find((p) => p.id === reassignPartnerId) || null;
+      const payload = !partner
+        ? {
+            subcontractor_company_id: null,
+            contractor_company_id: null,
+            user_id: null,
+            assigned_to_name: '',
+            assigned_to_company: '',
+          }
+        : partner.role === 'general_contractor'
+          ? {
+              contractor_company_id: partner.companyId,
+              user_id: partner.userId,
+              assigned_to_name: partner.name || '',
+              assigned_to_company: partner.company || '',
+            }
+          : {
+              subcontractor_company_id: partner.companyId,
+              user_id: partner.userId,
+              assigned_to_name: partner.name || '',
+              assigned_to_company: partner.company || '',
+            };
+
+      if (onAssignPunch) {
+        await onAssignPunch(selectedPin.id, payload);
+      } else {
+        await api.assignPin(selectedPin.id, payload);
+      }
+      const nextLabel = partner ? (partner.name || partner.company) : 'Unassigned';
+      setIsReassigning(false);
+      setReassignFeedback(`${formatPinId(selectedPin)} assigned to ${nextLabel}.`);
+      setTimeout(() => setReassignFeedback(''), 3000);
+    } catch (err) {
+      setReassignFeedback(err?.message || 'Failed to reassign punch item.');
+    } finally {
+      setIsSavingReassign(false);
+    }
+  };
 
   useEffect(() => {
     let isCurrent = true;
@@ -157,7 +240,14 @@ export default function BlueprintViewer({
 
   // Comment input & progress photo upload in slide-over drawer
   const [newCommentText, setNewCommentText] = useState('');
+  const [commentError, setCommentError] = useState('');
+  const [isSendingComment, setIsSendingComment] = useState(false);
+  const [failedPhotoKeys, setFailedPhotoKeys] = useState({});
   const [reassignFeedback, setReassignFeedback] = useState('');
+  const [isReassigning, setIsReassigning] = useState(false);
+  const [reassignPartners, setReassignPartners] = useState([]);
+  const [reassignPartnerId, setReassignPartnerId] = useState('');
+  const [isSavingReassign, setIsSavingReassign] = useState(false);
   const [photoStage, setPhotoStage] = useState('progress'); // 'progress' | 'issue' | 'resolved'
   const [photoCaption, setPhotoCaption] = useState('');
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
@@ -413,11 +503,20 @@ export default function BlueprintViewer({
     }
   };
 
-  const handleSendComment = (e) => {
+  const handleSendComment = async (e) => {
     e.preventDefault();
-    if (!newCommentText.trim() || !selectedPin) return;
-    onAddComment(selectedPin.id, newCommentText.trim());
-    setNewCommentText('');
+    const bodyText = newCommentText.trim();
+    if (!bodyText || !selectedPin || !onAddComment || isSendingComment) return;
+    setCommentError('');
+    setIsSendingComment(true);
+    try {
+      await onAddComment(selectedPin.id, bodyText);
+      setNewCommentText('');
+    } catch (err) {
+      setCommentError(err?.message || 'Failed to save field comment. Please try again.');
+    } finally {
+      setIsSendingComment(false);
+    }
   };
 
   // Calculate trades present on active sheet
@@ -997,27 +1096,29 @@ export default function BlueprintViewer({
         </div>
 
         {/* Upload Blueprint Sheet Button */}
-        <button
-          onClick={() => onOpenUploadModal && onOpenUploadModal('new')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '6px 12px',
-            borderRadius: 8,
-            border: '1px dashed var(--amber)',
-            cursor: 'pointer',
-            backgroundColor: 'rgba(217, 119, 6, 0.08)',
-            color: 'var(--amber)',
-            fontWeight: 700,
-            fontSize: 12,
-            transition: 'all var(--ease-quick)'
-          }}
-          title="Upload New Blueprint Sheet"
-        >
-          <Plus size={14} strokeWidth={2.5} />
-          <span>Add Sheet</span>
-        </button>
+        {canManageBlueprints && (
+          <button
+            onClick={() => onOpenUploadModal && onOpenUploadModal('new')}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '6px 12px',
+              borderRadius: 8,
+              border: '1px dashed var(--amber)',
+              cursor: 'pointer',
+              backgroundColor: 'rgba(217, 119, 6, 0.08)',
+              color: 'var(--amber)',
+              fontWeight: 700,
+              fontSize: 12,
+              transition: 'all var(--ease-quick)'
+            }}
+            title="Upload New Blueprint Sheet"
+          >
+            <Plus size={14} strokeWidth={2.5} />
+            <span>Add Sheet</span>
+          </button>
+        )}
 
         {onExportProject && (
           <button
@@ -1105,7 +1206,7 @@ export default function BlueprintViewer({
         }}
       >
         {/* Upload Blueprint / Revision */}
-        {hasCapability(currentUser?.role, 'editDocs') && onOpenUploadModal && (
+        {canManageBlueprints && (
           <button
             onClick={() => onOpenUploadModal('new')}
             className="btn-icon"
@@ -1407,18 +1508,25 @@ export default function BlueprintViewer({
                 border: '1px solid var(--border-subtle, #EDE8DF)',
                 marginBottom: 22
               }}>
-                <div>
-                  <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600, marginBottom: 2 }}>Assignee</div>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--ink)' }}>
-                    {selectedPin.assignee || selectedPin.assigned_to_name || 'Unassigned'}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600, marginBottom: 2 }}>Company</div>
-                  <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink)' }}>
-                    {selectedPin.company || selectedPin.assigned_to_company || selectedPin.company_name || '—'}
-                  </div>
-                </div>
+                {(() => {
+                  const assigneeMeta = resolvePinAssignee(selectedPin);
+                  return (
+                    <>
+                      <div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600, marginBottom: 2 }}>Assignee</div>
+                        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--ink)' }}>
+                          {assigneeMeta.primaryLabel}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600, marginBottom: 2 }}>Company</div>
+                        <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink)' }}>
+                          {assigneeMeta.companyName || '—'}
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
                 <div>
                   <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600, marginBottom: 2 }}>Location</div>
                   <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink)' }}>
@@ -1462,7 +1570,7 @@ export default function BlueprintViewer({
                     </span>
                   </div>
 
-                  {onUploadPinPhoto && (
+                  {canUploadPhotos && (
                     <button
                       type="button"
                       onClick={() => photoInputRef.current?.click()}
@@ -1500,7 +1608,7 @@ export default function BlueprintViewer({
                 </div>
 
                 {/* Stage selector + optional caption */}
-                {onUploadPinPhoto && (
+                {canUploadPhotos && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       {[
@@ -1552,6 +1660,7 @@ export default function BlueprintViewer({
                 {selectedPin.photos && selectedPin.photos.length > 0 ? (
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(104px, 1fr))', gap: 10 }}>
                     {selectedPin.photos.map((photoItem, idx) => {
+                      const photoKey = (typeof photoItem === 'object' && photoItem?.id) || idx;
                       const photoUrl = typeof photoItem === 'string' ? photoItem : photoItem?.url;
                       const photoType = typeof photoItem === 'object' ? (photoItem?.type || 'progress') : 'issue';
                       const photoCap = typeof photoItem === 'object' ? photoItem?.caption : '';
@@ -1559,17 +1668,18 @@ export default function BlueprintViewer({
                         ? String(photoItem.created_at).split('T')[0]
                         : (selectedPin.createdAt || selectedPin.created_at ? String(selectedPin.createdAt || selectedPin.created_at).split('T')[0] : 'Recent');
                       const tr = resolveTradeInfo(selectedPin);
+                      const isBroken = !photoUrl || Boolean(failedPhotoKeys[photoKey]);
 
                       return (
                         <div
-                          key={(typeof photoItem === 'object' && photoItem?.id) || idx}
-                          onClick={() => onOpenPhotoLightbox({
+                          key={photoKey}
+                          onClick={() => !isBroken && onOpenPhotoLightbox && onOpenPhotoLightbox({
                             title: photoCap || selectedPin.title,
                             punchId: formatPinId(selectedPin),
                             trade: tr.code,
                             gridLocation: selectedPin.gridLocation || selectedPin.grid_location || '—',
                             date: photoDate,
-                            capturedBy: (typeof photoItem === 'object' && photoItem?.uploaded_by) || selectedPin.createdBy || 'Field Lead',
+                            capturedBy: (typeof photoItem === 'object' && photoItem?.uploaded_by) || selectedPin.createdBy || selectedPin.created_by_name || 'Field Lead',
                             url: photoUrl
                           })}
                           style={{
@@ -1577,17 +1687,27 @@ export default function BlueprintViewer({
                             borderRadius: 8,
                             overflow: 'hidden',
                             border: '1px solid var(--border)',
-                            cursor: 'pointer',
+                            cursor: isBroken ? 'default' : 'pointer',
                             backgroundColor: 'var(--surface-muted)',
-                            aspectRatio: '4 / 3'
+                            aspectRatio: '4 / 3',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
                           }}
                           title={photoCap || 'View full photo'}
                         >
-                          <img
-                            src={photoUrl}
-                            alt={photoCap || 'Field progress photo'}
-                            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                          />
+                          {isBroken ? (
+                            <span style={{ fontSize: 10.5, color: 'var(--text-muted)', textAlign: 'center', padding: 6 }}>
+                              Image unavailable
+                            </span>
+                          ) : (
+                            <img
+                              src={photoUrl}
+                              alt={photoCap || 'Field progress photo'}
+                              onError={() => setFailedPhotoKeys((prev) => ({ ...prev, [photoKey]: true }))}
+                              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                            />
+                          )}
                           <span style={{
                             position: 'absolute',
                             top: 5,
@@ -1609,8 +1729,8 @@ export default function BlueprintViewer({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => photoInputRef.current?.click()}
-                    disabled={!onUploadPinPhoto || isUploadingPhoto}
+                    onClick={() => canUploadPhotos && photoInputRef.current?.click()}
+                    disabled={!canUploadPhotos || isUploadingPhoto}
                     style={{
                       width: '100%',
                       padding: '18px 14px',
@@ -1619,7 +1739,7 @@ export default function BlueprintViewer({
                       backgroundColor: 'var(--surface-muted)',
                       color: 'var(--text-secondary)',
                       fontSize: 12.5,
-                      cursor: onUploadPinPhoto ? 'pointer' : 'default',
+                      cursor: canUploadPhotos ? 'pointer' : 'default',
                       display: 'flex',
                       flexDirection: 'column',
                       alignItems: 'center',
@@ -1628,7 +1748,9 @@ export default function BlueprintViewer({
                   >
                     <span style={{ fontWeight: 600, color: 'var(--ink)' }}>No progress photos attached yet</span>
                     <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                      Click here or use Upload Photo above to document site progress
+                      {canUploadPhotos
+                        ? 'Click here or use Upload Photo above to document site progress'
+                        : 'Field photos uploaded by project staff will appear here'}
                     </span>
                   </button>
                 )}
@@ -1641,16 +1763,22 @@ export default function BlueprintViewer({
                 </div>
                 {selectedPin.history && selectedPin.history.length > 0 ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    {selectedPin.history.map((h, i) => (
-                      <div key={i} style={{ display: 'flex', gap: 10, fontSize: 12 }}>
-                        <div style={{ width: 6, height: 6, borderRadius: '50%', backgroundColor: 'var(--amber)', marginTop: 6, flexShrink: 0 }} />
-                        <div style={{ flex: 1 }}>
-                          <span style={{ fontWeight: 600, color: 'var(--ink)' }}>{h.action}</span>
-                          <span style={{ color: 'var(--text-muted)' }}> by {h.by}</span>
-                          <div style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{h.time}</div>
+                    {selectedPin.history.map((rawH, i) => {
+                      const h = normalizePinHistoryEntry(rawH);
+                      return (
+                        <div key={h.id || i} style={{ display: 'flex', gap: 10, fontSize: 12 }}>
+                          <div style={{ width: 6, height: 6, borderRadius: '50%', backgroundColor: 'var(--amber)', marginTop: 6, flexShrink: 0 }} />
+                          <div style={{ flex: 1 }}>
+                            <span style={{ fontWeight: 600, color: 'var(--ink)' }}>{h.action}</span>
+                            <span style={{ color: 'var(--text-muted)' }}> by {h.by}</span>
+                            {h.details && (
+                              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>{h.details}</div>
+                            )}
+                            <div style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{h.time}</div>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
@@ -1665,38 +1793,97 @@ export default function BlueprintViewer({
                   Discussion ({selectedPin.comments ? selectedPin.comments.length : 0})
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
-                  {selectedPin.comments && selectedPin.comments.map((c) => (
-                    <div key={c.id} style={{ padding: '10px 12px', borderRadius: 8, backgroundColor: 'var(--surface-muted)', border: '1px solid var(--border-subtle, #EDE8DF)' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                        <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink)' }}>{c.author} ({c.role})</span>
-                        <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>{c.time}</span>
+                  {selectedPin.comments && selectedPin.comments.map((rawC, i) => {
+                    const c = normalizePinComment(rawC);
+                    return (
+                      <div key={c.id || i} style={{ padding: '10px 12px', borderRadius: 8, backgroundColor: 'var(--surface-muted)', border: '1px solid var(--border-subtle, #EDE8DF)' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, gap: 8 }}>
+                          <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink)' }}>
+                            {c.author}{c.role ? ` (${c.role})` : ''}
+                          </span>
+                          <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', flexShrink: 0 }}>{c.time}</span>
+                        </div>
+                        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>{c.text}</div>
                       </div>
-                      <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>{c.text}</div>
-                    </div>
-                  ))}
+                    );
+                  })}
                   {(!selectedPin.comments || selectedPin.comments.length === 0) && (
                     <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No comments recorded yet.</div>
                   )}
                 </div>
 
+                {commentError && (
+                  <div role="alert" style={{ fontSize: 12, color: '#DC2626', marginBottom: 8 }}>
+                    {commentError}
+                  </div>
+                )}
+
                 {/* Comment Input */}
-                <form onSubmit={handleSendComment} style={{ display: 'flex', gap: 8 }}>
-                  <input
-                    type="text"
-                    placeholder="Add field note or directive..."
-                    value={newCommentText}
-                    onChange={(e) => setNewCommentText(e.target.value)}
-                    className="input-field"
-                    style={{ flex: 1, height: 38 }}
-                  />
-                  <button type="submit" className="btn btn-primary" aria-label="Send comment" style={{ height: 38, padding: '0 12px' }}>
-                    <Send size={15} />
-                  </button>
-                </form>
+                {canPostComments && (
+                  <form onSubmit={handleSendComment} style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      type="text"
+                      placeholder="Add field note or directive..."
+                      value={newCommentText}
+                      onChange={(e) => setNewCommentText(e.target.value)}
+                      disabled={isSendingComment}
+                      className="input-field"
+                      style={{ flex: 1, height: 38 }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={isSendingComment}
+                      className="btn btn-primary"
+                      aria-label="Send comment"
+                      style={{ height: 38, padding: '0 12px' }}
+                    >
+                      <Send size={15} />
+                    </button>
+                  </form>
+                )}
               </div>
             </div>
 
             {/* Drawer Footer Actions */}
+            {isReassigning && canAssignPin && (
+              <div style={{
+                padding: '10px 24px',
+                backgroundColor: 'var(--surface-muted, #FAF8F4)',
+                borderTop: '1px solid var(--border-subtle, #EDE8DF)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+              }}>
+                <select
+                  aria-label="Select assignee for punch item"
+                  value={reassignPartnerId}
+                  onChange={(e) => setReassignPartnerId(e.target.value)}
+                  className="select-field"
+                  style={{ flex: 1, height: 34, fontSize: 12.5 }}
+                >
+                  <option value="">Unassigned</option>
+                  {reassignPartners.map((tp) => {
+                    const label = tp.name
+                      ? `${tp.name}${tp.company && tp.company !== tp.name ? ` — ${tp.company}` : ''}`
+                      : tp.company;
+                    return (
+                      <option key={tp.id} value={tp.id}>
+                        {label} [{tp.trade}]
+                      </option>
+                    );
+                  })}
+                </select>
+                <button
+                  type="button"
+                  onClick={handleConfirmReassign}
+                  disabled={isSavingReassign}
+                  className="btn btn-primary"
+                  style={{ height: 34, padding: '0 12px', fontSize: 12.5 }}
+                >
+                  {isSavingReassign ? 'Saving…' : 'Save'}
+                </button>
+              </div>
+            )}
             {reassignFeedback && (
               <div
                 role="status"
@@ -1712,70 +1899,75 @@ export default function BlueprintViewer({
                 {reassignFeedback}
               </div>
             )}
-            <div style={{
-              padding: '14px 24px',
-              borderTop: '1px solid var(--border)',
-              display: 'flex',
-              gap: 10,
-              backgroundColor: 'var(--surface)'
-            }}>
-              <button
-                type="button"
-                onClick={() => {
-                  const nextStatus = selectedPin.status === 'Resolved' ? 'Open' : 'Resolved';
-                  onUpdatePunchStatus(selectedPin.id, nextStatus);
-                }}
-                className="btn btn-primary"
-                style={{ flex: 1, height: 40, borderRadius: 8 }}
-              >
-                <Check size={16} strokeWidth={2.5} />
-                <span>{selectedPin.status === 'Resolved' ? 'Reopen Punch' : 'Mark Resolved'}</span>
-              </button>
+            {(canUpdateWorkStatus || canAssignPin || canManageBlueprints) && (
+              <div style={{
+                padding: '14px 24px',
+                borderTop: '1px solid var(--border)',
+                display: 'flex',
+                gap: 10,
+                backgroundColor: 'var(--surface)'
+              }}>
+                {canUpdateWorkStatus && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextStatus = selectedPin.status === 'Resolved' ? 'Open' : 'Resolved';
+                      onUpdatePunchStatus(selectedPin.id, nextStatus);
+                    }}
+                    className="btn btn-primary"
+                    style={{ flex: 1, height: 40, borderRadius: 8 }}
+                  >
+                    <Check size={16} strokeWidth={2.5} />
+                    <span>{selectedPin.status === 'Resolved' ? 'Reopen Punch' : 'Mark Resolved'}</span>
+                  </button>
+                )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setReassignFeedback(`Reassignment notice queued for ${formatPinId(selectedPin)}.`);
-                  setTimeout(() => setReassignFeedback(''), 3000);
-                }}
-                style={{
-                  height: 40,
-                  padding: '0 14px',
-                  borderRadius: 8,
-                  border: '1px solid var(--border)',
-                  backgroundColor: '#FFFFFF',
-                  color: 'var(--ink)',
-                  fontSize: 13,
-                  fontWeight: 600,
-                  cursor: 'pointer'
-                }}
-              >
-                <span>Reassign Trade</span>
-              </button>
+                {canAssignPin && (
+                  <button
+                    type="button"
+                    onClick={handleOpenReassign}
+                    style={{
+                      height: 40,
+                      padding: '0 14px',
+                      borderRadius: 8,
+                      border: '1px solid var(--border)',
+                      backgroundColor: isReassigning ? 'var(--surface-muted, #FAF8F4)' : '#FFFFFF',
+                      color: 'var(--ink)',
+                      fontSize: 13,
+                      fontWeight: 600,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    <span>{isReassigning ? 'Cancel' : 'Reassign Trade'}</span>
+                  </button>
+                )}
 
-              <button
-                type="button"
-                onClick={() => onOpenUploadModal && onOpenUploadModal('version', activeSheet)}
-                style={{
-                  height: 40,
-                  padding: '0 12px',
-                  borderRadius: 8,
-                  border: '1px solid var(--border)',
-                  backgroundColor: '#FFFFFF',
-                  color: 'var(--ink)',
-                  fontSize: 13,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6
-                }}
-                title="Upload Latest Revision for this Sheet"
-              >
-                <RefreshCw size={14} />
-                <span>Revision</span>
-              </button>
-            </div>
+                {canManageBlueprints && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenUploadModal('version', activeSheet)}
+                    style={{
+                      height: 40,
+                      padding: '0 12px',
+                      borderRadius: 8,
+                      border: '1px solid var(--border)',
+                      backgroundColor: '#FFFFFF',
+                      color: 'var(--ink)',
+                      fontSize: 13,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6
+                    }}
+                    title="Upload Latest Revision for this Sheet"
+                  >
+                    <RefreshCw size={14} />
+                    <span>Revision</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </>
       )}

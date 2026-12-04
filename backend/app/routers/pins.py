@@ -25,9 +25,13 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Q
 from ..auth import get_current_user
 from ..database import execute_query, execute_one, execute_write, add_audit_log, get_audit_logs, settings
 from ..permissions import can_user_access_project, can_user_access_pin, has_permission, validate_status_transition
+from ..services.storage import upload_to_supabase_storage
 from ..sio import sio
 
 router = APIRouter(tags=["pins"])
+
+MAX_PHOTO_BYTES = 15 * 1024 * 1024
+DISALLOWED_PHOTO_EXTENSIONS = {".svg", ".html", ".htm", ".js", ".exe", ".bat", ".sh"}
 
 try:
     UPLOADS_DIR = Path(__file__).parent.parent.parent / "uploads"
@@ -47,12 +51,182 @@ def _initials_from_company(company: str) -> str:
     return company.strip().upper()
 
 
-def _save_upload(file: UploadFile) -> str:
-    ext = Path(file.filename or "file").suffix
+def _clean_assignee_name(val: Optional[str]) -> Optional[str]:
+    txt = str(val or "").strip()
+    if not txt or txt.lower() == "unassigned":
+        return None
+    return txt
+
+
+def _enrich_pins_list(pins: list, include_details: bool = False) -> list:
+    """Resolve user/company names and optionally attach photos, comments, and audit history onto pin dicts."""
+    if not pins:
+        return pins
+
+    users = execute_query("SELECT id, name, role, avatar_url, company FROM users")
+    user_map = {str(u["id"]): u for u in users if u.get("id")}
+
+    companies = execute_query("SELECT id, name FROM companies")
+    comp_map = {str(c["id"]): c.get("name") for c in companies if c.get("id")}
+
+    photos_by_pin: dict[str, list] = {}
+    comments_by_pin: dict[str, list] = {}
+    history_by_pin: dict[str, list] = {}
+    if include_details:
+        pin_ids = {str(p["id"]) for p in pins if p.get("id")}
+        project_ids = {str(p["project_id"]) for p in pins if p.get("project_id")}
+
+        if len(pin_ids) == 1:
+            only_pid = next(iter(pin_ids))
+            raw_photos = execute_query("SELECT * FROM pin_photos WHERE pin_id=:pid ORDER BY created_at ASC", {"pid": only_pid})
+            raw_comments = execute_query("SELECT * FROM comments WHERE pin_id=:pid ORDER BY created_at ASC", {"pid": only_pid})
+            raw_logs = get_audit_logs(pin_id=only_pid)
+        elif len(project_ids) == 1:
+            only_proj = next(iter(project_ids))
+            raw_photos = execute_query(
+                "SELECT * FROM pin_photos WHERE pin_id IN (SELECT id FROM pins WHERE project_id=:pid) ORDER BY created_at ASC",
+                {"pid": only_proj},
+            )
+            raw_comments = execute_query(
+                "SELECT * FROM comments WHERE pin_id IN (SELECT id FROM pins WHERE project_id=:pid) ORDER BY created_at ASC",
+                {"pid": only_proj},
+            )
+            raw_logs = get_audit_logs(project_id=only_proj)
+        else:
+            raw_photos = execute_query("SELECT * FROM pin_photos ORDER BY created_at ASC")
+            raw_comments = execute_query("SELECT * FROM comments ORDER BY created_at ASC")
+            raw_logs = get_audit_logs()
+
+        for ph in raw_photos:
+            pid = str(ph.get("pin_id") or "")
+            if pid in pin_ids:
+                photos_by_pin.setdefault(pid, []).append(ph)
+
+        for cm in raw_comments:
+            pid = str(cm.get("pin_id") or "")
+            if pid in pin_ids:
+                c_item = dict(cm)
+                author = user_map.get(str(c_item.get("author_id") or ""))
+                if author:
+                    c_item.setdefault("author_name", author.get("name"))
+                    if not c_item.get("author_name"):
+                        c_item["author_name"] = author.get("name")
+                    c_item["author_role"] = author.get("role") or "sub_contractor"
+                    c_item["author_avatar"] = author.get("avatar_url")
+                    c_item["author_company"] = author.get("company")
+                comments_by_pin.setdefault(pid, []).append(c_item)
+
+        for lg in raw_logs:
+            pid = str(lg.get("pin_id") or "")
+            if pid in pin_ids:
+                history_by_pin.setdefault(pid, []).append(lg)
+
+    enriched = []
+    for raw in pins:
+        p = dict(raw)
+
+        creator = user_map.get(str(p.get("created_by_user_id") or ""))
+        if creator and not p.get("created_by_name"):
+            p["created_by_name"] = creator.get("name")
+
+        assignee_uid = str(p.get("assigned_to_user_id") or "")
+        assignee_user = user_map.get(assignee_uid)
+        clean_existing_name = _clean_assignee_name(p.get("assigned_to_name"))
+        if assignee_user and not clean_existing_name:
+            p["assigned_to_name"] = assignee_user.get("name")
+        else:
+            p["assigned_to_name"] = clean_existing_name
+
+        if not p.get("assigned_contractor_name") and p.get("assigned_contractor_id"):
+            p["assigned_contractor_name"] = comp_map.get(str(p.get("assigned_contractor_id"))) or None
+        if not p.get("assigned_subcontractor_name") and p.get("assigned_subcontractor_id"):
+            p["assigned_subcontractor_name"] = comp_map.get(str(p.get("assigned_subcontractor_id"))) or None
+
+        if not p.get("assigned_to_company"):
+            p["assigned_to_company"] = (
+                p.get("assigned_subcontractor_name")
+                or (assignee_user or {}).get("company")
+                or p.get("assigned_contractor_name")
+                or ""
+            )
+
+        if not p.get("assigned_subcontractor_name") and p.get("assigned_to_company"):
+            if p.get("assigned_to_company") != p.get("assigned_contractor_name"):
+                p["assigned_subcontractor_name"] = p.get("assigned_to_company")
+
+        if include_details:
+            pid = str(p.get("id") or "")
+            p["photos"] = photos_by_pin.get(pid, [])
+            p["comments"] = comments_by_pin.get(pid, [])
+            p["history"] = history_by_pin.get(pid, [])
+
+        enriched.append(p)
+    return enriched
+
+
+def _resolve_assignment_fields(
+    user_id: Optional[str],
+    contractor_id: Optional[str],
+    subcontractor_id: Optional[str],
+    raw_assignee_name: Optional[str] = None,
+    raw_company: Optional[str] = None,
+    raw_contractor_name: Optional[str] = None,
+    raw_subcontractor_name: Optional[str] = None,
+) -> dict:
+    """Resolve canonical ID and name columns from users and companies tables."""
+    uid = str(user_id).strip() if user_id else None
+    cid = str(contractor_id).strip() if contractor_id else None
+    sid = str(subcontractor_id).strip() if subcontractor_id else None
+
+    assignee_user = execute_one("SELECT id, name, company FROM users WHERE CAST(id AS TEXT)=:id", {"id": uid}) if uid else None
+    sub_company = execute_one("SELECT id, name FROM companies WHERE CAST(id AS TEXT)=:id", {"id": sid}) if sid else None
+    con_company = execute_one("SELECT id, name FROM companies WHERE CAST(id AS TEXT)=:id", {"id": cid}) if cid else None
+
+    resolved_assignee_name = (assignee_user or {}).get("name") or _clean_assignee_name(raw_assignee_name)
+    resolved_sub_name = (sub_company or {}).get("name") or _clean_assignee_name(raw_subcontractor_name)
+    resolved_con_name = (con_company or {}).get("name") or _clean_assignee_name(raw_contractor_name)
+    resolved_company = (
+        resolved_sub_name
+        or str(raw_company or "").strip()
+        or ((assignee_user or {}).get("company") or "").strip()
+        or resolved_con_name
+        or ""
+    )
+    if not resolved_sub_name and resolved_company and resolved_company != resolved_con_name:
+        resolved_sub_name = resolved_company
+
+    return {
+        "assigned_to_user_id": uid,
+        "assigned_to_name": resolved_assignee_name,
+        "assigned_contractor_id": cid,
+        "assigned_contractor_name": resolved_con_name,
+        "assigned_subcontractor_id": sid,
+        "assigned_subcontractor_name": resolved_sub_name,
+        "assigned_to_company": resolved_company,
+    }
+
+
+async def _save_upload(file: UploadFile) -> str:
+    ext = Path(file.filename or "photo.jpg").suffix.lower() or ".jpg"
+    if ext in DISALLOWED_PHOTO_EXTENSIONS:
+        raise HTTPException(415, f"Unsupported or unsafe photo extension: {ext}")
+    content = await file.read()
+    if not content:
+        raise HTTPException(400, "Uploaded photo is empty.")
+    if len(content) > MAX_PHOTO_BYTES:
+        raise HTTPException(413, "Photo exceeds 15 MB maximum upload size.")
+
     filename = f"{int(datetime.now().timestamp()*1000)}-{uuid.uuid4().hex}{ext}"
+    public_url = upload_to_supabase_storage(
+        content,
+        filename,
+        file.content_type or "image/jpeg",
+        bucket="pin-photos",
+        label="photo",
+    )
     dest = UPLOADS_DIR / filename
-    dest.write_bytes(file.file.read())
-    return f"/uploads/{filename}"
+    dest.write_bytes(content)
+    return public_url or f"/uploads/{filename}"
 
 
 # ---------------------------------------------------------------------------
@@ -69,7 +243,7 @@ def get_pins_by_sheet(sheet_id: str, current_user: dict = Depends(get_current_us
     pins = execute_query("SELECT * FROM pins WHERE sheet_id=:sid ORDER BY item_number ASC", {"sid": sheet_id})
     if current_user.get("role") != "admin":
         pins = [p for p in pins if can_user_access_pin(current_user, p)]
-    return pins
+    return _enrich_pins_list(pins, include_details=True)
 
 
 # ---------------------------------------------------------------------------
@@ -90,6 +264,7 @@ def get_pins_by_project(
     pins = execute_query("SELECT * FROM pins WHERE project_id=:pid ORDER BY item_number ASC", {"pid": project_id})
     if current_user.get("role") != "admin":
         pins = [p for p in pins if can_user_access_pin(current_user, p)]
+    pins = _enrich_pins_list(pins, include_details=True)
     if status:
         pins = [p for p in pins if p.get("status") == status]
     if discipline:
@@ -102,6 +277,9 @@ def get_pins_by_project(
                 q in (p.get("title") or "").lower() or
                 q in (p.get("description") or "").lower() or
                 q in (p.get("room_location") or "").lower() or
+                q in (p.get("assigned_to_name") or "").lower() or
+                q in (p.get("assigned_subcontractor_name") or "").lower() or
+                q in (p.get("assigned_contractor_name") or "").lower() or
                 q in (p.get("assigned_to_company") or "").lower()]
     return pins
 
@@ -118,9 +296,10 @@ def get_pin(pin_id: str, current_user: dict = Depends(get_current_user)):
     if not can_user_access_pin(current_user, pin):
         raise HTTPException(403, "Forbidden: You do not have permission to view this punch item.")
 
+    pin = _enrich_pins_list([pin])[0]
     photos = execute_query("SELECT * FROM pin_photos WHERE pin_id=:pid ORDER BY created_at ASC", {"pid": pin_id})
     comments = execute_query(
-        """SELECT c.*, u.name as author_name, u.avatar_url as author_avatar, u.company as author_company
+        """SELECT c.*, u.name as author_name, u.role as author_role, u.avatar_url as author_avatar, u.company as author_company
            FROM comments c LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(c.author_id AS TEXT)
            WHERE c.pin_id=:pid ORDER BY c.created_at ASC""",
         {"pid": pin_id},
@@ -164,35 +343,45 @@ async def create_pin(body: dict, current_user: dict = Depends(get_current_user))
     pin_id = f"pin-{uuid.uuid4().hex[:8]}"
     now = datetime.now(timezone.utc).isoformat()
 
-    assigned_contractor_id = body.get("assigned_contractor_id")
-    assigned_subcontractor_id = body.get("assigned_subcontractor_id")
-    assigned_to_company = body.get("assigned_to_company", "")
-    assigned_to_user_id = body.get("assigned_to_user_id")
+    assigned_contractor_id = body.get("assigned_contractor_id") or body.get("contractor_company_id")
+    assigned_subcontractor_id = body.get("assigned_subcontractor_id") or body.get("subcontractor_company_id")
+    assigned_to_company = body.get("assigned_to_company") or body.get("company") or ""
+    assigned_to_user_id = body.get("assigned_to_user_id") or body.get("user_id")
 
     if not assigned_contractor_id and user.get("role") == "general_contractor":
         assigned_contractor_id = user.get("company_id")
 
-    sub_company = execute_one("SELECT * FROM companies WHERE id=:id", {"id": assigned_subcontractor_id}) if assigned_subcontractor_id else None
-    contractor_company = execute_one("SELECT * FROM companies WHERE id=:id", {"id": assigned_contractor_id}) if assigned_contractor_id else None
-    company_name = (sub_company or {}).get("name") or assigned_to_company or (contractor_company or {}).get("name") or ""
+    resolved_assign = _resolve_assignment_fields(
+        user_id=assigned_to_user_id,
+        contractor_id=assigned_contractor_id,
+        subcontractor_id=assigned_subcontractor_id,
+        raw_assignee_name=body.get("assigned_to_name") or body.get("assignee"),
+        raw_company=assigned_to_company,
+        raw_contractor_name=body.get("assigned_contractor_name"),
+        raw_subcontractor_name=body.get("assigned_subcontractor_name"),
+    )
+    company_name = resolved_assign["assigned_to_company"]
 
     stamp = body.get("stamp_initials") or (_initials_from_company(company_name) if company_name else body.get("discipline", "PL")[:2].upper())
 
     execute_write(
         """INSERT INTO pins (id,sheet_id,project_id,item_number,title,description,status,priority,
-           discipline,x_pct,y_pct,grid_location,room_location,due_date,assigned_to_user_id,assigned_to_company,
-           created_by_user_id,assigned_contractor_id,assigned_subcontractor_id,root_cause,stamp_initials,
+           discipline,x_pct,y_pct,grid_location,room_location,due_date,assigned_to_user_id,assigned_to_name,
+           assigned_to_company,created_by_user_id,created_by_name,assigned_contractor_id,assigned_contractor_name,
+           assigned_subcontractor_id,assigned_subcontractor_name,root_cause,stamp_initials,
            stamp_scale,created_at,updated_at)
-           VALUES (:id,:sid,:pid,:num,:title,:desc,:status,:prio,:disc,:x,:y,:grid,:room,:due,:uid,:company,
-           :created_by,:cid,:scid,:root,:stamp,:scale,:now,:now)""",
+           VALUES (:id,:sid,:pid,:num,:title,:desc,:status,:prio,:disc,:x,:y,:grid,:room,:due,:uid,:uname,
+           :company,:created_by,:created_by_name,:cid,:cname,:scid,:scname,:root,:stamp,:scale,:now,:now)""",
         dict(id=pin_id, sid=sheet_id, pid=project_id, num=item_number, title=title,
              desc=body.get("description", ""), status=body.get("status", "open"),
              prio=body.get("priority", "medium"), disc=body.get("discipline", "architectural"),
              x=body.get("x_pct", 0.5), y=body.get("y_pct", 0.5),
              grid=body.get("grid_location") or body.get("gridLocation"),
              room=body.get("room_location") or body.get("room"), due=body.get("due_date") or body.get("dueDate"),
-             uid=assigned_to_user_id, company=company_name, created_by=user.get("id"),
-             cid=assigned_contractor_id, scid=assigned_subcontractor_id,
+             uid=resolved_assign["assigned_to_user_id"], uname=resolved_assign["assigned_to_name"],
+             company=company_name, created_by=user.get("id"), created_by_name=user.get("name"),
+             cid=resolved_assign["assigned_contractor_id"], cname=resolved_assign["assigned_contractor_name"],
+             scid=resolved_assign["assigned_subcontractor_id"], scname=resolved_assign["assigned_subcontractor_name"],
              root=body.get("root_cause"), stamp=stamp, scale=float(body.get("stamp_scale") or 1.0), now=now),
     )
 
@@ -223,7 +412,7 @@ async def create_pin(body: dict, current_user: dict = Depends(get_current_user))
             dict(id=ph_id, pid=pin_id, url=ph_url, type=ph_type, cap=ph_cap, by=user.get("name"), now=now),
         )
 
-    created = execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})
+    created = _enrich_pins_list([execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})])[0]
     await sio.emit("pin:created", created, room=f"project:{project_id}")
     return created
 
@@ -259,7 +448,7 @@ async def update_pin_status(pin_id: str, body: dict, current_user: dict = Depend
                   old_value=old_status, new_value=body["status"],
                   details=comment_text or f"Status updated to {body['status']}")
 
-    updated = execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})
+    updated = _enrich_pins_list([execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})])[0]
     await sio.emit("pin:updated", updated, room=f"project:{pin['project_id']}")
     return updated
 
@@ -293,12 +482,34 @@ async def update_pin(pin_id: str, body: dict, current_user: dict = Depends(get_c
         body["due_date"] = body["dueDate"]
     if "grid_location" not in body and "gridLocation" in body:
         body["grid_location"] = body["gridLocation"]
+    if "assigned_to_name" not in body and "assignee" in body:
+        body["assigned_to_name"] = body["assignee"]
+
     if current_user.get("role") == "sub_contractor":
         allowed = ["status", "root_cause"]
     else:
-        allowed = ["title", "description", "status", "priority", "discipline", "x_pct", "y_pct", "grid_location",
-                   "room_location", "due_date", "assigned_to_user_id", "assigned_to_company",
-                   "assigned_contractor_id", "assigned_subcontractor_id", "root_cause", "stamp_initials", "stamp_scale"]
+        allowed = [
+            "title", "description", "status", "priority", "discipline", "x_pct", "y_pct", "grid_location",
+            "room_location", "due_date", "assigned_to_user_id", "assigned_to_name", "assigned_to_company",
+            "assigned_contractor_id", "assigned_contractor_name",
+            "assigned_subcontractor_id", "assigned_subcontractor_name",
+            "root_cause", "stamp_initials", "stamp_scale",
+        ]
+        if any(k in body for k in (
+            "assigned_to_user_id", "assigned_to_name", "assigned_to_company",
+            "assigned_contractor_id", "assigned_contractor_name",
+            "assigned_subcontractor_id", "assigned_subcontractor_name",
+        )):
+            resolved_assign = _resolve_assignment_fields(
+                user_id=body["assigned_to_user_id"] if "assigned_to_user_id" in body else pin.get("assigned_to_user_id"),
+                contractor_id=body["assigned_contractor_id"] if "assigned_contractor_id" in body else pin.get("assigned_contractor_id"),
+                subcontractor_id=body["assigned_subcontractor_id"] if "assigned_subcontractor_id" in body else pin.get("assigned_subcontractor_id"),
+                raw_assignee_name=body.get("assigned_to_name") if "assigned_to_name" in body else pin.get("assigned_to_name"),
+                raw_company=body.get("assigned_to_company") if "assigned_to_company" in body else pin.get("assigned_to_company"),
+                raw_contractor_name=body.get("assigned_contractor_name") if "assigned_contractor_name" in body else pin.get("assigned_contractor_name"),
+                raw_subcontractor_name=body.get("assigned_subcontractor_name") if "assigned_subcontractor_name" in body else pin.get("assigned_subcontractor_name"),
+            )
+            body.update(resolved_assign)
 
     assigned_to_company = body.get("assigned_to_company")
     if not body.get("stamp_initials") and assigned_to_company:
@@ -310,7 +521,7 @@ async def update_pin(pin_id: str, body: dict, current_user: dict = Depends(get_c
     execute_write(f"UPDATE pins SET {sets} WHERE id=:pin_id",
                   {**{k: body[k] for k in allowed if k in body}, "now": now, "pin_id": pin_id})
 
-    updated = execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})
+    updated = _enrich_pins_list([execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})])[0]
     await sio.emit("pin:updated", updated, room=f"project:{pin['project_id']}")
     return updated
 
@@ -327,9 +538,10 @@ async def assign_pin(pin_id: str, body: dict, current_user: dict = Depends(get_c
     if not has_permission(current_user, "pin.assign"):
         raise HTTPException(403, "Forbidden: Subcontractors cannot delegate or reassign punch items.")
 
-    contractor_company_id = body.get("contractor_company_id")
-    subcontractor_company_id = body.get("subcontractor_company_id")
-    user_id = body.get("user_id")
+    contractor_company_id = body.get("contractor_company_id") if "contractor_company_id" in body else body.get("assigned_contractor_id")
+    subcontractor_company_id = body.get("subcontractor_company_id") if "subcontractor_company_id" in body else body.get("assigned_subcontractor_id")
+    has_user_key = ("user_id" in body) or ("assigned_to_user_id" in body)
+    req_user_id = body.get("user_id") if "user_id" in body else body.get("assigned_to_user_id")
 
     if current_user.get("role") == "general_contractor":
         if contractor_company_id and contractor_company_id != current_user.get("company_id"):
@@ -339,19 +551,74 @@ async def assign_pin(pin_id: str, body: dict, current_user: dict = Depends(get_c
             if not sub or sub.get("parent_contractor_id") != current_user.get("company_id"):
                 raise HTTPException(403, "Forbidden: You can only assign subcontractors under your organization.")
 
-    target_cid = contractor_company_id if current_user.get("role") == "admin" else current_user.get("company_id")
-    target_sid = subcontractor_company_id or pin.get("assigned_subcontractor_id")
-    sub_c = execute_one("SELECT * FROM companies WHERE id=:id", {"id": target_sid}) if target_sid else None
-    con_c = execute_one("SELECT * FROM companies WHERE id=:id", {"id": target_cid}) if target_cid else None
-    company_name = (sub_c or {}).get("name") or (con_c or {}).get("name") or pin.get("assigned_to_company")
+    if current_user.get("role") == "admin":
+        has_con_key = ("contractor_company_id" in body) or ("assigned_contractor_id" in body)
+        target_cid = contractor_company_id if has_con_key else pin.get("assigned_contractor_id")
+    else:
+        target_cid = current_user.get("company_id")
+
+    has_sub_key = ("subcontractor_company_id" in body) or ("assigned_subcontractor_id" in body)
+    target_sid = subcontractor_company_id if has_sub_key else pin.get("assigned_subcontractor_id")
+
+    # Clear stale foreman user if reassigning to a different company without specifying user_id
+    if has_user_key:
+        target_uid = req_user_id or None
+        raw_assignee_name = body.get("assigned_to_name") or body.get("assignee")
+    elif has_sub_key and target_sid != pin.get("assigned_subcontractor_id"):
+        target_uid = None
+        raw_assignee_name = body.get("assigned_to_name") or body.get("assignee")
+    else:
+        target_uid = pin.get("assigned_to_user_id")
+        raw_assignee_name = body.get("assigned_to_name") or body.get("assignee") or pin.get("assigned_to_name")
+
+    raw_company = body.get("assigned_to_company") if "assigned_to_company" in body else (
+        "" if has_sub_key else pin.get("assigned_to_company")
+    )
+
+    resolved_assign = _resolve_assignment_fields(
+        user_id=target_uid,
+        contractor_id=target_cid,
+        subcontractor_id=target_sid,
+        raw_assignee_name=raw_assignee_name,
+        raw_company=raw_company,
+        raw_contractor_name=body.get("assigned_contractor_name") if has_sub_key or "assigned_contractor_name" in body else pin.get("assigned_contractor_name"),
+        raw_subcontractor_name=body.get("assigned_subcontractor_name"),
+    )
+    company_name = resolved_assign["assigned_to_company"]
+    stamp = body.get("stamp_initials") or (_initials_from_company(company_name) if company_name else pin.get("stamp_initials"))
 
     execute_write(
-        """UPDATE pins SET assigned_contractor_id=:cid, assigned_subcontractor_id=:sid,
-           assigned_to_user_id=:uid, assigned_to_company=:company, updated_at=:now WHERE id=:pid""",
-        dict(cid=target_cid, sid=target_sid, uid=user_id or pin.get("assigned_to_user_id"),
-             company=company_name, now=datetime.now(timezone.utc).isoformat(), pid=pin_id),
+        """UPDATE pins SET assigned_contractor_id=:cid, assigned_contractor_name=:cname,
+           assigned_subcontractor_id=:sid, assigned_subcontractor_name=:scname,
+           assigned_to_user_id=:uid, assigned_to_name=:uname, assigned_to_company=:company,
+           stamp_initials=:stamp, updated_at=:now WHERE id=:pid""",
+        dict(
+            cid=resolved_assign["assigned_contractor_id"],
+            cname=resolved_assign["assigned_contractor_name"],
+            sid=resolved_assign["assigned_subcontractor_id"],
+            scname=resolved_assign["assigned_subcontractor_name"],
+            uid=resolved_assign["assigned_to_user_id"],
+            uname=resolved_assign["assigned_to_name"],
+            company=company_name,
+            stamp=stamp,
+            now=datetime.now(timezone.utc).isoformat(),
+            pid=pin_id,
+        ),
     )
-    updated = execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})
+    assignee_summary = resolved_assign["assigned_to_name"] or company_name or "Unassigned"
+    add_audit_log(
+        "ASSIGNED",
+        project_id=pin["project_id"],
+        pin_id=pin_id,
+        user_id=current_user.get("id"),
+        user_name=current_user.get("name"),
+        user_role=current_user.get("role"),
+        user_company=current_user.get("company"),
+        old_value=pin.get("assigned_to_name") or pin.get("assigned_to_company") or "Unassigned",
+        new_value=assignee_summary,
+        details=f"Punch item #{pin.get('item_number') or pin_id} assigned to {assignee_summary}",
+    )
+    updated = _enrich_pins_list([execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})])[0]
     await sio.emit("pin:updated", updated, room=f"project:{pin['project_id']}")
     return updated
 
@@ -365,12 +632,8 @@ async def delete_pin(pin_id: str, current_user: dict = Depends(get_current_user)
     pin = execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})
     if not pin:
         raise HTTPException(404, "Pin not found")
-    can_delete = (
-        has_permission(current_user, "pin.delete")
-        or current_user.get("role") == "admin"
-    )
-    if not can_delete:
-        raise HTTPException(403, "Forbidden: Sole authority to delete punch items belongs to Facility Administrator.")
+    if not has_permission(current_user, "pin.delete"):
+        raise HTTPException(403, "Forbidden: Your role does not have permission to delete punch items.")
     execute_write("DELETE FROM pins WHERE id=:id", {"id": pin_id})
     add_audit_log("DELETED", project_id=pin["project_id"], pin_id=pin_id,
                   user_id=current_user.get("id"), user_name=current_user.get("name"),
@@ -404,7 +667,7 @@ async def add_photo(
 
     photo_url = url
     if photo:
-        photo_url = _save_upload(photo)
+        photo_url = await _save_upload(photo)
     if not photo_url:
         raise HTTPException(400, "No photo file or URL provided")
 
@@ -434,8 +697,8 @@ async def add_comment(pin_id: str, body: dict, current_user: dict = Depends(get_
     pin = execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})
     if not pin:
         raise HTTPException(404, "Pin not found")
-    if not has_permission(current_user, "photo.create"):
-        raise HTTPException(403, "Forbidden: Your role cannot upload inspection photos.")
+    if not has_permission(current_user, "comment.create"):
+        raise HTTPException(403, "Forbidden: Your role cannot post discussion comments.")
     if not can_user_access_pin(current_user, pin):
         raise HTTPException(403, "Forbidden")
 
@@ -456,11 +719,14 @@ async def add_comment(pin_id: str, body: dict, current_user: dict = Depends(get_
                   details=text.strip()[:60])
 
     comment = execute_one(
-        """SELECT c.*, u.name as author_name, u.avatar_url as author_avatar, u.company as author_company
+        """SELECT c.*, u.name as author_name, u.role as author_role, u.avatar_url as author_avatar, u.company as author_company
            FROM comments c LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(c.author_id AS TEXT) WHERE c.id=:id""",
         {"id": comment_id},
     )
-    await sio.emit("comment:added", {"pinId": pin_id, "comment": comment},
+    if comment and not comment.get("author_name"):
+        comment["author_name"] = current_user.get("name") or "Field User"
+        comment["author_role"] = current_user.get("role") or "sub_contractor"
+    await sio.emit("comment:added", {"pinId": pin_id, "projectId": pin.get("project_id"), "comment": comment},
                    room=f"project:{pin['project_id']}")
     return comment
 
@@ -565,8 +831,8 @@ def pin_audit_logs(pin_id: str, current_user: dict = Depends(get_current_user)):
     pin = execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})
     if not pin:
         raise HTTPException(404, "Pin not found")
-    if not has_permission(current_user, "photo.create"):
-        raise HTTPException(403, "Forbidden: Your role cannot upload inspection photos.")
+    if not has_permission(current_user, "pin.view"):
+        raise HTTPException(403, "Forbidden: Your role cannot view punch item audit logs.")
     if not can_user_access_pin(current_user, pin):
         raise HTTPException(403, "Forbidden")
     return get_audit_logs(project_id=pin["project_id"], pin_id=pin_id)
