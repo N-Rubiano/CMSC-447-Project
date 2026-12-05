@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Q
 from ..auth import get_current_user
 from ..database import execute_query, execute_one, execute_write, add_audit_log, get_audit_logs, settings
 from ..permissions import can_user_access_project, can_user_access_pin, has_permission, validate_status_transition
-from ..services.storage import upload_to_supabase_storage
+from ..services.storage import get_writable_uploads_dir, persist_local_upload, upload_to_supabase_storage
 from ..sio import sio
 
 router = APIRouter(tags=["pins"])
@@ -33,12 +33,7 @@ router = APIRouter(tags=["pins"])
 MAX_PHOTO_BYTES = 15 * 1024 * 1024
 DISALLOWED_PHOTO_EXTENSIONS = {".svg", ".html", ".htm", ".js", ".exe", ".bat", ".sh"}
 
-try:
-    UPLOADS_DIR = Path(__file__).parent.parent.parent / "uploads"
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-except Exception:
-    UPLOADS_DIR = Path("/tmp/uploads")
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+UPLOADS_DIR = get_writable_uploads_dir()
 
 
 def _initials_from_company(company: str) -> str:
@@ -224,8 +219,7 @@ async def _save_upload(file: UploadFile) -> str:
         bucket="pin-photos",
         label="photo",
     )
-    dest = UPLOADS_DIR / filename
-    dest.write_bytes(content)
+    persist_local_upload(content, filename, public_url=public_url)
     return public_url or f"/uploads/{filename}"
 
 

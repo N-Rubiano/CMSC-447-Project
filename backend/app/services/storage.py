@@ -4,8 +4,10 @@ services/storage.py — Shared Supabase Storage helpers for blueprints and proje
 import json
 import logging
 import os
+import tempfile
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Optional
 
 from fastapi import HTTPException
@@ -13,6 +15,40 @@ from fastapi import HTTPException
 from ..config import settings as cfg
 
 logger = logging.getLogger(__name__)
+
+
+def get_writable_uploads_dir(subdir: str = "") -> Path:
+    """Return a writable uploads directory (avoiding read-only /var/task on Vercel)."""
+    candidates: list[Path] = []
+    if not os.getenv("VERCEL"):
+        candidates.append(Path(__file__).parent.parent.parent / "uploads")
+    candidates.append(Path(tempfile.gettempdir()) / "uploads")
+
+    for base in candidates:
+        target = base / subdir if subdir else base
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            if os.access(target, os.W_OK):
+                return target
+        except Exception:
+            continue
+
+    fallback = Path("/tmp/uploads") / subdir if subdir else Path("/tmp/uploads")
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback
+
+
+def persist_local_upload(content: bytes, filename: str, public_url: Optional[str] = None, subdir: str = "") -> Optional[str]:
+    """Write uploaded bytes to writable local/tmp storage when needed. Return path string or None."""
+    try:
+        dest = get_writable_uploads_dir(subdir) / filename
+        dest.write_bytes(content)
+        return str(dest)
+    except OSError as exc:
+        if public_url:
+            logger.warning("Local upload cache skipped for %s (%s); remote URL preserved.", filename, exc)
+            return None
+        raise HTTPException(500, f"Failed to persist uploaded file locally: {exc}")
 
 
 def upload_to_supabase_storage(

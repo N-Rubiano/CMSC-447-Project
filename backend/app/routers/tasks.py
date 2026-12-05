@@ -32,6 +32,7 @@ from fastapi.responses import StreamingResponse
 from ..auth import get_current_user
 from ..database import add_audit_log, execute_one, execute_query, execute_write, get_audit_logs, settings
 from ..permissions import can_user_access_project, has_permission
+from ..services.storage import get_writable_uploads_dir, persist_local_upload, upload_to_supabase_storage
 from ..services.task_validator import (
     CSV_COLUMN_SPEC,
     get_all_subcontractors,
@@ -48,12 +49,7 @@ from ..sio import sio
 
 router = APIRouter(tags=["tasks"])
 
-try:
-    UPLOADS_DIR = Path(__file__).parent.parent.parent / "uploads"
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-except Exception:
-    UPLOADS_DIR = Path("/tmp/uploads")
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+UPLOADS_DIR = get_writable_uploads_dir()
 
 
 # ---------------------------------------------------------------------------
@@ -105,9 +101,12 @@ def generate_task_id(project_id: str) -> tuple[int, str]:
 def _save_upload(file: UploadFile) -> str:
     ext = Path(file.filename or "file").suffix
     filename = f"{int(datetime.now().timestamp()*1000)}-{uuid.uuid4().hex}{ext}"
-    dest = UPLOADS_DIR / filename
-    dest.write_bytes(file.file.read())
-    return f"/uploads/{filename}"
+    content = file.file.read()
+    public_url = upload_to_supabase_storage(
+        content, filename, file.content_type or "application/octet-stream", bucket="pin-photos", label="attachment"
+    )
+    persist_local_upload(content, filename, public_url=public_url)
+    return public_url or f"/uploads/{filename}"
 
 
 # ---------------------------------------------------------------------------

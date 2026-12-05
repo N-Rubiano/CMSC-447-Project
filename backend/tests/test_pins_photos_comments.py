@@ -205,3 +205,25 @@ def test_pin_photos_comments_and_history_persist_across_reloads_and_owner_rbac(a
         execute_write("DELETE FROM sheets WHERE id=:id", {"id": sheet_id})
         execute_write("DELETE FROM projects WHERE id=:id", {"id": proj_id})
         execute_write("DELETE FROM users WHERE id=:id", {"id": owner_id})
+
+
+def test_storage_skips_readonly_disk_on_vercel_when_remote_url_exists(monkeypatch):
+    from app.services import storage as storage_svc
+    from app.routers import pins as pins_router
+
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setattr(
+        pins_router,
+        "upload_to_supabase_storage",
+        lambda *a, **kw: "https://example.supabase.co/storage/v1/object/public/pin-photos/test.png",
+    )
+
+    def _raise_ro(*args, **kwargs):
+        raise OSError(30, "Read-only file system", "/var/task/backend/uploads")
+
+    monkeypatch.setattr(storage_svc, "get_writable_uploads_dir", _raise_ro)
+
+    result_url = _run_sync(
+        pins_router._save_upload(_make_photo("field.png", b"\x89PNG\r\n\x1a\nfake", "image/png"))
+    )
+    assert result_url.startswith("https://example.supabase.co/storage/v1/object/public/pin-photos/")

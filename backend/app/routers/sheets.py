@@ -26,18 +26,13 @@ from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from ..auth import get_current_user
 from ..database import execute_query, execute_one, execute_write, add_audit_log, settings
 from ..permissions import can_user_access_project, has_permission
-from ..services.storage import upload_to_supabase_storage
+from ..services.storage import get_writable_uploads_dir, persist_local_upload, upload_to_supabase_storage
 from ..sio import sio
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["sheets"])
 
-try:
-    UPLOADS_DIR = Path(__file__).parent.parent.parent / "uploads"
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-except Exception:
-    UPLOADS_DIR = Path("/tmp/uploads")
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+UPLOADS_DIR = get_writable_uploads_dir()
 
 ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/tiff", "image/webp"}
 
@@ -48,15 +43,14 @@ def _upload_to_supabase_storage(content: bytes, filename: str, content_type: str
 
 
 def _save_upload(file: UploadFile) -> tuple[str, str, Optional[str]]:
-    """Save uploaded file to local/tmp dir and Supabase Storage when configured.
+    """Save uploaded file to Supabase Storage (and writable local/tmp dir).
     Returns (local_path, filename, public_url_or_none)."""
     ext = Path(file.filename or "file").suffix
     filename = f"{int(datetime.now().timestamp()*1000)}-{uuid.uuid4().hex}{ext}"
-    dest = UPLOADS_DIR / filename
     content = file.file.read()
-    dest.write_bytes(content)
     public_url = _upload_to_supabase_storage(content, filename, file.content_type or "application/octet-stream")
-    return str(dest), filename, public_url
+    local_path = persist_local_upload(content, filename, public_url=public_url)
+    return local_path or str(UPLOADS_DIR / filename), filename, public_url
 
 
 def _get_pdf_page_count_and_dims(file_path: str) -> list[tuple[float, float]]:

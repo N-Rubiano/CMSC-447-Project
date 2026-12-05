@@ -19,7 +19,12 @@ from fastapi.responses import FileResponse, StreamingResponse
 from ..auth import get_current_user
 from ..database import execute_query, execute_one, execute_write, add_audit_log
 from ..permissions import can_user_access_project, has_permission
-from ..services.storage import delete_from_supabase_storage, upload_to_supabase_storage
+from ..services.storage import (
+    delete_from_supabase_storage,
+    get_writable_uploads_dir,
+    persist_local_upload,
+    upload_to_supabase_storage,
+)
 from ..sio import sio
 
 router = APIRouter(tags=["documents"])
@@ -30,12 +35,7 @@ DISALLOWED_EXTENSIONS = {
     ".exe", ".bat", ".cmd", ".ps1", ".sh", ".vbs", ".msi",
 }
 
-try:
-    UPLOADS_DIR = Path(__file__).parent.parent.parent / "uploads"
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-except Exception:
-    UPLOADS_DIR = Path("/tmp/uploads")
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+UPLOADS_DIR = get_writable_uploads_dir()
 
 
 def _format_file_size(size_bytes: int) -> str:
@@ -144,8 +144,8 @@ async def upload_document(
         label="document",
     )
 
-    dest = UPLOADS_DIR / filename
-    dest.write_bytes(content)
+    local_path = persist_local_upload(content, filename, public_url=public_url)
+    stored_path = local_path or str(UPLOADS_DIR / filename)
 
     doc_id = f"doc-{uuid.uuid4().hex[:8]}"
     stored_url = public_url or f"/uploads/{filename}"
@@ -167,7 +167,7 @@ async def upload_document(
         "pid": pid,
         "name": safe_name,
         "fname": filename,
-        "fpath": str(dest),
+        "fpath": stored_path,
         "furl": stored_url,
         "size": file_size,
         "ftype": file.content_type or ext.replace(".", "").upper() or "FILE",

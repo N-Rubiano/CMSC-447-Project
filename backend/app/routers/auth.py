@@ -28,6 +28,7 @@ from ..auth import (
 )
 from ..config import settings
 from ..database import execute_one, execute_write, add_audit_log
+from ..services.storage import get_writable_uploads_dir, upload_to_supabase_storage
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -254,7 +255,7 @@ def get_avatar(uid: Optional[str] = Query(None)):
     if not uid:
         raise HTTPException(400, "User ID required")
 
-    avatar_dir = Path(__file__).parent.parent.parent / "uploads" / "avatars"
+    avatar_dir = get_writable_uploads_dir("avatars")
     for ext in ("jpg", "jpeg", "png", "webp"):
         p = avatar_dir / f"{uid}.{ext}"
         if p.exists():
@@ -270,7 +271,7 @@ def get_avatar(uid: Optional[str] = Query(None)):
                 data = base64.b64decode(match.group(2))
                 return Response(content=data, media_type=media_type, headers={"Cache-Control": "public, max-age=86400"})
         elif url.startswith("/uploads/"):
-            file_path = Path(__file__).parent.parent.parent / url.lstrip("/")
+            file_path = get_writable_uploads_dir() / url.removeprefix("/uploads/")
             if file_path.exists():
                 return FileResponse(str(file_path), headers={"Cache-Control": "public, max-age=86400"})
 
@@ -301,20 +302,37 @@ def update_profile(body: ProfileUpdatePayload, current_user: dict = Depends(get_
                     ext = "jpg"
                 try:
                     data = base64.b64decode(match.group(2))
-                    avatar_dir = Path(__file__).parent.parent.parent / "uploads" / "avatars"
-                    avatar_dir.mkdir(parents=True, exist_ok=True)
-                    target_fname = f"{user_id or uuid.uuid4()}.jpg"
-                    target_path = avatar_dir / target_fname
+                    out_bytes = data
+                    out_ext = "jpg" if ext in ("jpg", "jpeg") else ext
+                    out_ct = f"image/{'jpeg' if out_ext == 'jpg' else out_ext}"
                     try:
                         from io import BytesIO
                         from PIL import Image, ImageOps
                         img = ImageOps.exif_transpose(Image.open(BytesIO(data))).convert("RGB")
                         img.thumbnail((256, 256), Image.Resampling.LANCZOS)
-                        img.save(target_path, format="JPEG", quality=82, optimize=True)
+                        buf = BytesIO()
+                        img.save(buf, format="JPEG", quality=82, optimize=True)
+                        out_bytes = buf.getvalue()
+                        out_ext = "jpg"
+                        out_ct = "image/jpeg"
                     except Exception:
-                        target_fname = f"{user_id or uuid.uuid4()}.{ext}"
-                        (avatar_dir / target_fname).write_bytes(data)
-                    raw_avatar = f"/uploads/avatars/{target_fname}"
+                        pass
+
+                    target_fname = f"{user_id or uuid.uuid4()}.{out_ext}"
+                    remote_avatar = None
+                    try:
+                        remote_avatar = upload_to_supabase_storage(
+                            out_bytes, target_fname, out_ct, bucket="avatars", label="avatar"
+                        )
+                    except Exception:
+                        remote_avatar = None
+
+                    if remote_avatar:
+                        raw_avatar = remote_avatar
+                    else:
+                        avatar_dir = get_writable_uploads_dir("avatars")
+                        (avatar_dir / target_fname).write_bytes(out_bytes)
+                        raw_avatar = f"/uploads/avatars/{target_fname}"
                 except Exception as ex:
                     print(f"Failed to persist avatar file: {ex}")
         updates["avatar_url"] = raw_avatar
