@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { TRADES } from '../data/mockData';
 import { api } from '../services/api';
+import './PhotosPage.css';
 
 const DISCIPLINE_TO_TRADE = {
   architectural: 'AC',
@@ -203,37 +204,23 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
   };
 
   return (
-    <div className="page-container">
+    <div className="page-container photos-page">
       {/* Header */}
-      <div className="page-header" style={{ flexWrap: 'wrap', gap: 16 }}>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-            <span style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-              padding: '3px 9px',
-              borderRadius: 999,
-              backgroundColor: 'var(--surface-muted)',
-              border: '1px solid var(--border)',
-              fontSize: 11.5,
-              fontWeight: 600,
-              color: 'var(--text-secondary)'
-            }}>
-              <Building2 size={12} color="var(--amber-hover)" aria-hidden="true" />
+      <header className="photos-header">
+        <div className="photos-header__identity">
+          <h1 className="page-title">Progress &amp; Field Photos</h1>
+          <div className="photos-header__sub">
+            <span className="photos-header__project">
+              <Building2 size={13} color="var(--amber-hover)" aria-hidden="true" />
               <span>{project?.name || 'UMBC Campus'}</span>
-              {project?.code && <span style={{ color: 'var(--text-muted)' }}>· {project.code}</span>}
+              {project?.code && <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>· {project.code}</span>}
             </span>
+            <span className="photos-header__sep" aria-hidden="true">·</span>
+            <span>Site progress and inspection photos synced directly from punch items.</span>
           </div>
-          <h1 className="page-title">
-            Progress &amp; Field Photos
-          </h1>
-          <p style={{ fontSize: 13.5, color: 'var(--text-secondary)', marginTop: 4 }}>
-            Site progress and inspection photos synced directly from punch items.
-          </p>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div className="photos-filters" role="group" aria-label="Filter photos by stage">
           {[
             { id: 'all', label: `All (${photos.length})` },
             { id: 'progress', label: 'Progress' },
@@ -245,20 +232,11 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
               <button
                 key={tab.id}
                 type="button"
+                className={`photos-filter-pill${active ? ' is-active' : ''}`}
+                aria-pressed={active}
                 onClick={() => {
                   setStageFilter(tab.id);
                   setSelectedPhotoIndex(null);
-                }}
-                style={{
-                  height: 32,
-                  padding: '0 12px',
-                  borderRadius: 999,
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  border: active ? '1px solid var(--ink)' : '1px solid var(--border)',
-                  backgroundColor: active ? 'var(--ink)' : '#FFFFFF',
-                  color: active ? '#FFFFFF' : 'var(--text-secondary)',
                 }}
               >
                 {tab.label}
@@ -266,200 +244,92 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
             );
           })}
         </div>
-      </div>
+      </header>
 
       {/* Grid of Field & Progress Photos — or empty state */}
       {filteredPhotos.length === 0 ? (
-        <div style={{
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '64px 24px',
-          marginTop: 12,
-          borderRadius: 12,
-          border: '1px dashed var(--border)',
-          backgroundColor: '#FFFFFF',
-          gap: 10,
-          textAlign: 'center'
-        }}>
-          <div style={{
-            width: 48,
-            height: 48,
-            borderRadius: 12,
-            backgroundColor: '#FEF3C7',
-            border: '1px solid #FDE68A',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: '#B45309',
-            marginBottom: 4
-          }}>
+        <div className="photos-empty">
+          <div className="photos-empty__icon">
             <Camera size={22} aria-hidden="true" />
           </div>
-          <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--ink)' }}>
+          <div className="photos-empty__title">
             {photos.length === 0 ? 'No progress or field photos yet' : 'No photos match this filter'}
           </div>
-          <div style={{ fontSize: 13, color: 'var(--text-secondary)', maxWidth: 380, lineHeight: 1.55 }}>
+          <div className="photos-empty__desc">
             {photos.length === 0
               ? 'Open any punch item on a blueprint and upload a progress photo — it will sync here with full project details.'
               : 'Try switching the stage filter above to view all captured photos.'}
           </div>
         </div>
       ) : (
-      <div style={{
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
-        gap: 18
-      }}>
-        {filteredPhotos.map((photo, index) => {
-          const locationParts = [
-            photo.buildingName,
-            photo.floorLevel,
-            photo.room,
-          ].filter(Boolean);
+        <div className="photos-grid">
+          {filteredPhotos.map((photo, index) => {
+            const locationParts = [
+              photo.buildingName,
+              photo.floorLevel,
+              photo.room,
+            ].filter(Boolean);
+            const compactLocation = photo.room || photo.buildingName || photo.projectName;
+            const tileTooltip = `${photo.pinLabel} · ${photo.title}${locationParts.length ? ` — ${locationParts.join(' · ')}` : ''} (${photo.capturedBy}, ${photo.date})`;
 
-          return (
-            <div
-              key={photo.id}
-              onClick={() => {
-                setSelectedPhotoIndex(index);
-                setLightboxZoom(1);
-              }}
-              className="card photo-card"
-              style={{
-                borderRadius: 12,
-                overflow: 'hidden',
-                cursor: 'pointer',
-                backgroundColor: '#FFFFFF',
-                border: '1px solid var(--border)',
-                display: 'flex',
-                flexDirection: 'column',
-                transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, border-color 160ms ease'
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.transform = 'translateY(-2px)';
-                e.currentTarget.style.boxShadow = '0 8px 20px rgba(24, 24, 27, 0.08)';
-                const img = e.currentTarget.querySelector('.photo-card__img');
-                if (img) img.style.transform = 'scale(1.025)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.transform = 'translateY(0)';
-                e.currentTarget.style.boxShadow = 'none';
-                const img = e.currentTarget.querySelector('.photo-card__img');
-                if (img) img.style.transform = 'scale(1)';
-              }}
-            >
-              {/* Image Frame */}
-              <div style={{ position: 'relative', aspectRatio: '16 / 10', backgroundColor: 'var(--surface-muted)', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                {brokenPhotoIds[photo.id] ? (
-                  <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 500 }}>
-                    Photo file unavailable on server
-                  </span>
-                ) : (
-                  <img
-                    className="photo-card__img"
-                    src={photo.url}
-                    alt={photo.title}
-                    onError={() => setBrokenPhotoIds((prev) => ({ ...prev, [photo.id]: true }))}
-                    style={{
-                      width: '100%',
-                      height: '100%',
-                      objectFit: 'cover',
-                      display: 'block',
-                      transition: 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)'
-                    }}
-                  />
-                )}
-
-                {/* Top Badges */}
-                <div style={{
-                  position: 'absolute',
-                  top: 10,
-                  left: 10,
-                  right: 10,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 6
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span
-                      className="trade-stamp-badge"
-                      style={{
-                        backgroundColor: photo.tradeColor,
-                        border: '1.5px solid #FFFFFF',
-                        boxShadow: '0 2px 6px rgba(0,0,0,0.22)'
-                      }}
-                    >
-                      {photo.trade}
+            return (
+              <button
+                key={photo.id}
+                type="button"
+                onClick={() => {
+                  setSelectedPhotoIndex(index);
+                  setLightboxZoom(1);
+                }}
+                className="card photo-tile"
+                title={tileTooltip}
+              >
+                {/* Image Frame */}
+                <div className="photo-tile__media">
+                  {brokenPhotoIds[photo.id] ? (
+                    <span className="photo-tile__broken">
+                      Photo file unavailable on server
                     </span>
-                    <span className="chip-mono" style={{ background: 'rgba(24, 24, 27, 0.82)', color: '#FFFFFF', border: '1px solid rgba(255,255,255,0.18)' }}>
-                      {photo.pinLabel}
+                  ) : (
+                    <img
+                      className="photo-tile__img"
+                      src={photo.url}
+                      alt={photo.title}
+                      loading="lazy"
+                      onError={() => setBrokenPhotoIds((prev) => ({ ...prev, [photo.id]: true }))}
+                    />
+                  )}
+
+                  {/* Top Badges */}
+                  <div className="photo-tile__badges">
+                    <div className="photo-tile__badges-left">
+                      <span
+                        className="photo-tile__trade"
+                        style={{ backgroundColor: photo.tradeColor }}
+                      >
+                        {photo.trade}
+                      </span>
+                      <span className="photo-tile__pin">{photo.pinLabel}</span>
+                    </div>
+
+                    <span className="photo-tile__stage">{photo.stageLabel}</span>
+                  </div>
+                </div>
+
+                {/* Compact Project Details Footer */}
+                <div className="photo-tile__body">
+                  <div className="photo-tile__title">{photo.title}</div>
+                  <div className="photo-tile__meta">
+                    <span className="photo-tile__location">
+                      <Layers size={11} color="var(--amber-hover)" style={{ flexShrink: 0 }} aria-hidden="true" />
+                      <span>{compactLocation}</span>
                     </span>
+                    <span className="photo-tile__date">{photo.date}</span>
                   </div>
-
-                  <span style={{
-                    padding: '2px 8px',
-                    borderRadius: 999,
-                    fontSize: 10.5,
-                    fontWeight: 700,
-                    backgroundColor: 'rgba(24, 24, 27, 0.82)',
-                    color: '#FFFFFF',
-                    border: '1px solid rgba(255,255,255,0.18)'
-                  }}>
-                    {photo.stageLabel}
-                  </span>
                 </div>
-              </div>
-
-              {/* Clean Project Details Footer */}
-              <div style={{ padding: '12px 14px 14px', display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
-                <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--ink)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {photo.title}
-                </div>
-
-                {photo.caption && (
-                  <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {photo.caption}
-                  </div>
-                )}
-
-                <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  fontSize: 11.5,
-                  color: 'var(--text-muted)',
-                  marginTop: 2,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis'
-                }}>
-                  <Layers size={12} color="var(--amber-hover)" style={{ flexShrink: 0 }} aria-hidden="true" />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {photo.projectName}{locationParts.length ? ` · ${locationParts.join(' · ')}` : ''}
-                  </span>
-                </div>
-
-                <div style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  marginTop: 'auto',
-                  paddingTop: 8,
-                  borderTop: '1px solid var(--border-subtle, #EDE8DF)',
-                  fontSize: 11,
-                  color: 'var(--text-muted)'
-                }}>
-                  <span>{photo.capturedBy}</span>
-                  <span style={{ fontFamily: 'var(--font-mono)' }}>{photo.date}</span>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+              </button>
+            );
+          })}
+        </div>
       )}
 
       {/* -------------------------------------------------------------
@@ -467,125 +337,52 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
           ------------------------------------------------------------- */}
       {activePhoto && (
         <div
-          className="modal-overlay"
+          className="modal-overlay photo-lightbox"
           role="dialog"
           aria-modal="true"
           aria-label={activePhoto.title || 'Field photo lightbox'}
           onClick={() => setSelectedPhotoIndex(null)}
-          style={{
-            zIndex: 200,
-            padding: 0,
-            backgroundColor: 'rgba(15, 15, 17, 0.95)',
-            backdropFilter: 'blur(12px)'
-          }}
         >
           <div
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              width: '100vw',
-              height: '100vh',
-              position: 'relative',
-              overflowY: 'auto'
-            }}
+            className="photo-lightbox__shell"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Close Button Top Right */}
             <button
               type="button"
               onClick={() => setSelectedPhotoIndex(null)}
-              className="btn-icon"
+              className="btn-icon photo-lightbox__close"
               aria-label="Close photo lightbox"
-              style={{
-                position: 'absolute',
-                top: 20,
-                right: 20,
-                zIndex: 40,
-                width: 40,
-                height: 40,
-                backgroundColor: 'rgba(255, 255, 255, 0.15)',
-                color: '#FFFFFF'
-              }}
             >
               <X size={20} aria-hidden="true" />
             </button>
 
             {/* Main Photo Zoom Canvas Area */}
-            <div style={{
-              flex: '1 1 560px',
-              minHeight: '60vh',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              position: 'relative',
-              overflow: 'hidden',
-              padding: '40px 64px'
-            }}>
-              {/* Left Prev Arrow Button */}
+            <div className="photo-lightbox__stage">
               <button
                 type="button"
                 onClick={handlePrev}
-                className="btn-icon"
+                className="btn-icon photo-lightbox__nav photo-lightbox__nav--prev"
                 aria-label="Previous photo"
-                style={{
-                  position: 'absolute',
-                  left: 16,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  zIndex: 30,
-                  width: 44,
-                  height: 44,
-                  borderRadius: '50%',
-                  backgroundColor: 'rgba(255, 255, 255, 0.15)',
-                  color: '#FFFFFF'
-                }}
               >
                 <ChevronLeft size={26} aria-hidden="true" />
               </button>
 
-              {/* Right Next Arrow Button */}
               <button
                 type="button"
                 onClick={handleNext}
-                className="btn-icon"
+                className="btn-icon photo-lightbox__nav photo-lightbox__nav--next"
                 aria-label="Next photo"
-                style={{
-                  position: 'absolute',
-                  right: 16,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  zIndex: 30,
-                  width: 44,
-                  height: 44,
-                  borderRadius: '50%',
-                  backgroundColor: 'rgba(255, 255, 255, 0.15)',
-                  color: '#FFFFFF'
-                }}
               >
                 <ChevronRight size={26} aria-hidden="true" />
               </button>
-              <div
-                style={{
-                  maxWidth: '100%',
-                  maxHeight: '85vh',
-                  overflow: 'auto',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center'
-                }}
-              >
+              <div className="photo-lightbox__viewport">
                 <img
                   src={activePhoto.url}
                   alt={activePhoto.title}
+                  className="photo-lightbox__img"
                   style={{
-                    maxWidth: '100%',
-                    maxHeight: '85vh',
-                    objectFit: 'contain',
                     transform: `scale(${lightboxZoom})`,
-                    transition: 'transform 180ms ease',
-                    borderRadius: 8,
-                    boxShadow: '0 24px 64px rgba(0,0,0,0.5)',
                     cursor: lightboxZoom === 1 ? 'zoom-in' : 'zoom-out'
                   }}
                   onClick={() => setLightboxZoom(prev => (prev === 1 ? 1.7 : 1))}
@@ -593,45 +390,31 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
               </div>
 
               {/* Floating Zoom Controls Bar */}
-              <div style={{
-                position: 'absolute',
-                bottom: 24,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '6px 14px',
-                borderRadius: 'var(--radius-full)',
-                backgroundColor: 'rgba(24, 24, 27, 0.85)',
-                border: '1px solid rgba(255, 255, 255, 0.15)',
-                color: '#FFFFFF'
-              }}>
+              <div className="photo-lightbox__zoom-bar">
                 <button
                   type="button"
                   onClick={() => setLightboxZoom(z => Math.max(z - 0.3, 0.7))}
-                  className="btn-icon"
+                  className="btn-icon photo-lightbox__zoom-btn"
                   aria-label="Zoom out"
-                  style={{ width: 38, height: 38, color: '#FFFFFF' }}
                 >
                   <ZoomOut size={16} aria-hidden="true" />
                 </button>
-                <span style={{ fontSize: 12, fontFamily: 'var(--font-mono)', minWidth: 46, textAlign: 'center' }}>
+                <span className="photo-lightbox__zoom-val">
                   {Math.round(lightboxZoom * 100)}%
                 </span>
                 <button
                   type="button"
                   onClick={() => setLightboxZoom(z => Math.min(z + 0.3, 3))}
-                  className="btn-icon"
+                  className="btn-icon photo-lightbox__zoom-btn"
                   aria-label="Zoom in"
-                  style={{ width: 38, height: 38, color: '#FFFFFF' }}
                 >
                   <ZoomIn size={16} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setLightboxZoom(1)}
-                  className="btn-icon"
+                  className="btn-icon photo-lightbox__zoom-btn"
                   aria-label="Reset zoom"
-                  style={{ width: 38, height: 38, color: '#FFFFFF' }}
                   title="Reset Zoom"
                 >
                   <Maximize2 size={16} aria-hidden="true" />
@@ -639,17 +422,8 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
               </div>
             </div>
 
-            {/* Side Metadata Panel (360px) */}
-            <div style={{
-              width: 360,
-              backgroundColor: '#18181B',
-              borderLeft: '1px solid #27272A',
-              padding: '32px 24px',
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'space-between',
-              color: '#FFFFFF'
-            }}>
+            {/* Side Metadata Panel */}
+            <div className="photo-lightbox__sidebar">
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
                   <span
@@ -682,7 +456,7 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
                 </p>
 
                 {/* Metadata List */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: 16, backgroundColor: '#222226', borderRadius: 8, border: '1px solid #2E2E33' }}>
+                <div className="photo-lightbox__meta-box">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                     <Building2 size={16} color="var(--amber)" />
                     <div>
@@ -725,6 +499,7 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
 
               {/* Action Button: Open Punch Item */}
               <button
+                type="button"
                 onClick={() => {
                   setSelectedPhotoIndex(null);
                   onSelectPunchById(activePhoto.punchId);

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
 import {
   HardHat,
   LayoutDashboard,
@@ -296,11 +296,48 @@ function BuildingFloorSelector({
   const [hoveredId, setHoveredId] = useState(selectedBuildingId || umbcBuildings[0]?.id);
 
   const rootRef = useRef(null);
+  const panelRef = useRef(null);
   const buildingBtnRef = useRef(null);
   const floorBtnRef = useRef(null);
   const searchRef = useRef(null);
   const buildingsRef = useRef(null);
   const floorsRef = useRef(null);
+  const [desktopPanelOffset, setDesktopPanelOffset] = useState(0);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setDesktopPanelOffset(0);
+      return undefined;
+    }
+
+    const clampToViewport = () => {
+      const vw = window.innerWidth || 0;
+      if (!vw || vw <= 1180) {
+        setDesktopPanelOffset(0);
+        return;
+      }
+      const rootEl = rootRef.current;
+      const panelEl = panelRef.current;
+      if (!rootEl || !panelEl) return;
+      const rootRect = rootEl.getBoundingClientRect();
+      const panelWidth = panelEl.offsetWidth || panelEl.getBoundingClientRect().width;
+      if (!panelWidth || !rootRect.width) return;
+
+      const margin = 16;
+      const maxLeft = vw - margin - panelWidth;
+      if (rootRect.left > maxLeft) {
+        setDesktopPanelOffset(Math.round(Math.max(margin - rootRect.left, maxLeft - rootRect.left)));
+      } else if (rootRect.left < margin) {
+        setDesktopPanelOffset(Math.round(margin - rootRect.left));
+      } else {
+        setDesktopPanelOffset(0);
+      }
+    };
+
+    clampToViewport();
+    window.addEventListener('resize', clampToViewport);
+    return () => window.removeEventListener('resize', clampToViewport);
+  }, [open, selectedBuildingId, selectedFloorId]);
 
   const selected = getBuildingById(selectedBuildingId);
   const preview = getBuildingById(hoveredId) || selected || umbcBuildings[0];
@@ -455,7 +492,9 @@ function BuildingFloorSelector({
 
       {open && (
         <div
+          ref={panelRef}
           className="floating-hud sel-panel"
+          style={desktopPanelOffset ? { left: `${desktopPanelOffset}px` } : undefined}
           role="dialog"
           aria-label="Building and level navigator"
         >

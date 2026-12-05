@@ -77,9 +77,13 @@ def list_sheets(project_id: str, current_user: dict = Depends(get_current_user))
         raise HTTPException(403, "Access forbidden for this project")
     rows = execute_query(
         """SELECT s.*,
+             u.name AS uploaded_by_name,
              (SELECT COUNT(*) FROM pins WHERE sheet_id=CAST(s.id AS TEXT)) as pin_count,
              (SELECT COUNT(*) FROM pins WHERE sheet_id=CAST(s.id AS TEXT) AND status IN ('open','assigned')) as open_pin_count
-           FROM sheets s WHERE CAST(s.project_id AS TEXT)=:pid ORDER BY s.sheet_number ASC, s.created_at ASC""",
+           FROM sheets s
+           LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(s.uploaded_by AS TEXT)
+           WHERE CAST(s.project_id AS TEXT)=:pid
+           ORDER BY s.sheet_number ASC, s.created_at ASC""",
         {"pid": project_id},
     )
     for r in rows:
@@ -96,7 +100,12 @@ def list_sheets(project_id: str, current_user: dict = Depends(get_current_user))
 
 @router.get("/api/sheets/{sheet_id}")
 def get_sheet(sheet_id: str, current_user: dict = Depends(get_current_user)):
-    sheet = execute_one("SELECT * FROM sheets WHERE CAST(id AS TEXT)=:id", {"id": sheet_id})
+    sheet = execute_one(
+        """SELECT s.*, u.name AS uploaded_by_name
+           FROM sheets s LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(s.uploaded_by AS TEXT)
+           WHERE CAST(s.id AS TEXT)=:id""",
+        {"id": sheet_id},
+    )
     if not sheet:
         raise HTTPException(404, "Sheet not found")
     if not can_user_access_project(current_user, str(sheet["project_id"])):
@@ -251,7 +260,12 @@ async def upload_pdf_sheets(
                  fp=stored_file_path, fn=filename, pi=i, pc=page_count, w=int(w), h=int(h),
                  bid=resolved_bld_id, bld=buildingName, fl=floorLevel, uid=current_user.get("id"), now=now),
         )
-        sheet_rec = execute_one("SELECT * FROM sheets WHERE id=:id", {"id": sheet_id})
+        sheet_rec = execute_one(
+            """SELECT s.*, u.name AS uploaded_by_name
+               FROM sheets s LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(s.uploaded_by AS TEXT)
+               WHERE CAST(s.id AS TEXT)=:id""",
+            {"id": sheet_id},
+        )
         created_sheets.append(sheet_rec or {
             "id": sheet_id, "project_id": project_id, "sheet_number": sheet_num,
             "name": sheet_title, "discipline": discipline, "page_index": i,
@@ -335,7 +349,12 @@ async def upload_image_blueprint(
                   user_company=current_user.get("company"),
                   new_value=sheet_num, details=f"Image blueprint \"{upload_file.filename}\" uploaded")
 
-    sheet = execute_one("SELECT * FROM sheets WHERE id=:id", {"id": sheet_id})
+    sheet = execute_one(
+        """SELECT s.*, u.name AS uploaded_by_name
+           FROM sheets s LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(s.uploaded_by AS TEXT)
+           WHERE CAST(s.id AS TEXT)=:id""",
+        {"id": sheet_id},
+    )
     await sio.emit("sheets:uploaded", {"projectId": project_id, "sheets": [sheet]},
                    room=f"project:{project_id}")
     return {"count": 1, "sheets": [sheet]}
@@ -347,7 +366,12 @@ async def upload_image_blueprint(
 
 @router.get("/api/sheets/{sheet_id}/versions")
 def get_versions(sheet_id: str, current_user: dict = Depends(get_current_user)):
-    sheet = execute_one("SELECT * FROM sheets WHERE id=:id", {"id": sheet_id})
+    sheet = execute_one(
+        """SELECT s.*, u.name AS uploaded_by_name
+           FROM sheets s LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(s.uploaded_by AS TEXT)
+           WHERE CAST(s.id AS TEXT)=:id""",
+        {"id": sheet_id},
+    )
     if not sheet:
         raise HTTPException(404, "Sheet not found")
     if not can_user_access_project(current_user, sheet["project_id"]):
@@ -393,7 +417,12 @@ async def upload_revision(
     if not has_permission(current_user, "sheet.manage"):
         raise HTTPException(403, "Forbidden: Your role does not have permission to upload blueprint revisions.")
 
-    sheet = execute_one("SELECT * FROM sheets WHERE id=:id", {"id": sheet_id})
+    sheet = execute_one(
+        """SELECT s.*, u.name AS uploaded_by_name
+           FROM sheets s LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(s.uploaded_by AS TEXT)
+           WHERE CAST(s.id AS TEXT)=:id""",
+        {"id": sheet_id},
+    )
     if not sheet:
         raise HTTPException(404, "Sheet not found")
     if not can_user_access_project(current_user, sheet["project_id"]):
@@ -447,7 +476,12 @@ async def upload_revision(
                   old_value=old_version, new_value=new_version,
                   details=f"Uploaded revision \"{new_version}\" for {sheet['sheet_number']}: {change_notes}")
 
-    updated_sheet = execute_one("SELECT * FROM sheets WHERE id=:id", {"id": sheet_id})
+    updated_sheet = execute_one(
+        """SELECT s.*, u.name AS uploaded_by_name
+           FROM sheets s LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(s.uploaded_by AS TEXT)
+           WHERE CAST(s.id AS TEXT)=:id""",
+        {"id": sheet_id},
+    )
     await sio.emit("sheet:updated", updated_sheet, room=f"project:{sheet['project_id']}")
     await sio.emit("sheet:version_uploaded",
                    {"sheetId": sheet_id, "version": new_version, "sheet": updated_sheet},

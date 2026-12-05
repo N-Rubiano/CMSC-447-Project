@@ -183,4 +183,36 @@ describe('DocumentsPage', () => {
     expect(screen.getByText('RFI-014 Chilled Water Risers')).toBeInTheDocument();
     expect(screen.getByText('A-101 — Engineering Building')).toBeInTheDocument();
   });
+
+  it('resolves uploaded_by_name and avoids leaking raw uploader UUIDs on sheet rows', async () => {
+    mockGetDocuments.mockResolvedValueOnce([]);
+    const uuidSheets = [
+      {
+        id: 'sht-named',
+        sheet_number: 'A-101',
+        building_name: 'Engineering Building',
+        uploaded_by: '00000000-0000-0000-0000-000000000001',
+        uploaded_by_name: 'Satya Thakur',
+        created_at: '2026-12-04T09:00:00Z',
+      },
+      {
+        id: 'sht-anon',
+        sheet_number: 'A-102',
+        building_name: 'ILSB',
+        uploaded_by: '11111111-1111-1111-1111-111111111111',
+        created_at: '2026-12-04T09:00:00Z',
+      },
+    ];
+
+    render(<DocumentsPage projectId="proj-1" sheets={uuidSheets} canManageDocuments={false} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('A-101 — Engineering Building')).toBeInTheDocument();
+    });
+
+    expect(screen.getAllByText(/Satya Thakur/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/CAD Team/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/00000000-0000-0000-0000-000000000001/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/11111111-1111-1111-1111-111111111111/)).not.toBeInTheDocument();
+  });
 });

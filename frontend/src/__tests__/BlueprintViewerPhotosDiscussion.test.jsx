@@ -167,4 +167,45 @@ describe('Progress Photos, Discussions & API Auth', () => {
       expect(screen.getByText('Photo file unavailable on server')).toBeInTheDocument();
     });
   });
+
+  it('PhotosPage renders dense gallery tiles for 16+ photos and opens lightbox cleanly', async () => {
+    const { api } = await import('../services/api');
+    vi.spyOn(api, 'getProjectPhotos').mockResolvedValue([]);
+    const pins = Array.from({ length: 16 }, (_, idx) => ({
+      id: `pin-bulk-${idx + 1}`,
+      sheet_id: 'sht-1',
+      item_number: 300 + idx,
+      title: `Field Check ${idx + 1}`,
+      discipline: 'architectural',
+      status: 'open',
+      room_location: `Room ${101 + idx}`,
+      photos: [
+        {
+          id: `pht-bulk-${idx + 1}`,
+          url: `https://example.com/photo-${idx + 1}.jpg`,
+          type: 'progress',
+          caption: `Caption ${idx + 1}`,
+          uploaded_by: 'Satya Thakur',
+          created_at: '2026-12-04T15:00:00Z',
+        },
+      ],
+    }));
+
+    const { container } = render(
+      <PhotosPage
+        project={{ id: 'proj-1', name: 'UMBC Campus', code: 'UMBC' }}
+        sheets={[{ id: 'sht-1', sheet_number: 'A-101', building_name: 'Engineering', floor_level: '1st Floor' }]}
+        punchItems={pins}
+        onSelectPunchById={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('All (16)')).toBeInTheDocument();
+    const tiles = container.querySelectorAll('.photos-grid .photo-tile');
+    expect(tiles).toHaveLength(16);
+
+    fireEvent.click(tiles[0]);
+    expect(screen.getByRole('dialog', { name: 'Field Check 1' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Open Punch Item on Blueprint/i })).toBeInTheDocument();
+  });
 });

@@ -50,6 +50,16 @@ function formatSheetSubtitle(sheet) {
   return parts.join(' · ') || sheet.file_name || 'Linked Blueprint Sheet';
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function formatUploaderName(rawUploader, explicitName, fallback = 'Field User') {
+  const cleanExplicit = String(explicitName || '').trim();
+  if (cleanExplicit) return cleanExplicit;
+  const cleanRaw = String(rawUploader || '').trim();
+  if (!cleanRaw || UUID_RE.test(cleanRaw)) return fallback;
+  return cleanRaw;
+}
+
 function formatDocumentDate(value) {
   if (!value) return 'Recent';
   const parsed = new Date(value);
@@ -248,7 +258,11 @@ export default function DocumentsPage({
 
   // Merge uploaded project Drawing Sheets alongside Documents so Drawing Sets stay connected
   const combinedItems = useMemo(() => {
-    const docItems = documents.map((d) => ({ ...d, _kind: 'document' }));
+    const docItems = documents.map((d) => ({
+      ...d,
+      _kind: 'document',
+      uploaderLabel: formatUploaderName(d.uploaded_by, d.uploaded_by_name, 'Field User'),
+    }));
     const sheetItems = (sheets || []).map((s) => ({
       id: `sheet-${s.id}`,
       _sheet: s,
@@ -256,7 +270,8 @@ export default function DocumentsPage({
       name: s.sheet_number ? `${s.sheet_number} — ${s.building_name || s.name || 'Drawing Sheet'}` : (s.name || 'Drawing Sheet'),
       file_name: formatSheetSubtitle(s),
       category: 'Drawing Sets',
-      uploaded_by: s.uploaded_by || 'CAD Team',
+      uploaded_by: formatUploaderName(s.uploaded_by, s.uploaded_by_name, 'CAD Team'),
+      uploaderLabel: formatUploaderName(s.uploaded_by, s.uploaded_by_name, 'CAD Team'),
       created_at: s.created_at,
       sizeFormatted: s.page_count > 1 ? `${s.page_count} pages` : 'Blueprint Sheet',
     }));
@@ -280,7 +295,7 @@ export default function DocumentsPage({
         return (
           (item.name || '').toLowerCase().includes(q) ||
           (item.file_name || '').toLowerCase().includes(q) ||
-          (item.uploaded_by || '').toLowerCase().includes(q) ||
+          (item.uploaderLabel || item.uploaded_by || '').toLowerCase().includes(q) ||
           (item.category || '').toLowerCase().includes(q)
         );
       }
@@ -460,11 +475,11 @@ export default function DocumentsPage({
           <table className="documents-table">
             <thead>
               <tr>
-                <th>Document Name</th>
-                <th>Category</th>
-                <th>Uploader</th>
-                <th>Date Uploaded</th>
-                <th>Size</th>
+                <th className="documents-col-name">Document Name</th>
+                <th className="documents-col-category">Category</th>
+                <th className="documents-col-uploader">Uploader</th>
+                <th className="documents-col-date">Date Uploaded</th>
+                <th className="documents-col-size">Size</th>
                 <th className="documents-th-actions">Actions</th>
               </tr>
             </thead>
@@ -475,41 +490,48 @@ export default function DocumentsPage({
                 const { Icon, badgeClass } = getFileVisual(doc);
                 const categoryName = doc.category || 'General';
                 const categoryModifier = CATEGORY_BADGE_MAP[categoryName] || '';
+                const sizeLabel = formatFileSize(doc.file_size_bytes, doc.sizeFormatted);
+                const dateLabel = formatDocumentDate(doc.created_at);
 
                 return (
                   <tr key={doc.id} className={isSheet ? 'is-sheet-row' : undefined}>
-                    <td>
+                    <td className="documents-col-name">
                       <div className="documents-file-cell">
                         <div className={`documents-file-badge ${badgeClass}`} aria-hidden="true">
                           <Icon size={17} strokeWidth={1.85} />
                         </div>
                         <div className="documents-file-meta">
                           <div className="documents-file-name">{doc.name}</div>
-                          <div className="documents-file-sub">{doc.file_name}</div>
+                          <div className="documents-file-sub">
+                            <span>{doc.file_name}</span>
+                            <span className="documents-tablet-meta">
+                              {' · '}{doc.uploaderLabel}{' · '}{sizeLabel}
+                            </span>
+                          </div>
                         </div>
                       </div>
                     </td>
-                    <td>
+                    <td className="documents-col-category">
                       <span className={`documents-category-badge ${categoryModifier}`}>
                         {categoryName}
                       </span>
                     </td>
-                    <td>
+                    <td className="documents-col-uploader">
                       <span className="documents-uploader">
-                        {doc.uploaded_by || 'Field User'}
+                        {doc.uploaderLabel}
                       </span>
                     </td>
-                    <td>
+                    <td className="documents-col-date">
                       <span
                         className="documents-date"
                         title={doc.created_at || undefined}
                       >
-                        {formatDocumentDate(doc.created_at)}
+                        {dateLabel}
                       </span>
                     </td>
-                    <td>
+                    <td className="documents-col-size">
                       <span className="documents-size">
-                        {formatFileSize(doc.file_size_bytes, doc.sizeFormatted)}
+                        {sizeLabel}
                       </span>
                     </td>
                     <td className="documents-td-actions">
@@ -629,7 +651,7 @@ export default function DocumentsPage({
                 <>
                   {[0, 1, 2].map((rowIdx) => (
                     <tr key={`skeleton-${rowIdx}`} aria-hidden="true">
-                      <td>
+                      <td className="documents-col-name">
                         <div className="documents-file-cell">
                           <span className="documents-skeleton-bar documents-skeleton-bar--icon" />
                           <div className="documents-file-meta">
@@ -638,10 +660,10 @@ export default function DocumentsPage({
                           </div>
                         </div>
                       </td>
-                      <td><span className="documents-skeleton-bar documents-skeleton-bar--sm" /></td>
-                      <td><span className="documents-skeleton-bar documents-skeleton-bar--sm" /></td>
-                      <td><span className="documents-skeleton-bar documents-skeleton-bar--sm" /></td>
-                      <td><span className="documents-skeleton-bar documents-skeleton-bar--xs" /></td>
+                      <td className="documents-col-category"><span className="documents-skeleton-bar documents-skeleton-bar--sm" /></td>
+                      <td className="documents-col-uploader"><span className="documents-skeleton-bar documents-skeleton-bar--sm" /></td>
+                      <td className="documents-col-date"><span className="documents-skeleton-bar documents-skeleton-bar--sm" /></td>
+                      <td className="documents-col-size"><span className="documents-skeleton-bar documents-skeleton-bar--xs" /></td>
                       <td className="documents-td-actions">
                         <span className="documents-skeleton-bar documents-skeleton-bar--xs" />
                       </td>
