@@ -1661,14 +1661,17 @@ export default function BlueprintViewer({
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(104px, 1fr))', gap: 10 }}>
                     {selectedPin.photos.map((photoItem, idx) => {
                       const photoKey = (typeof photoItem === 'object' && photoItem?.id) || idx;
-                      const photoUrl = typeof photoItem === 'string' ? photoItem : photoItem?.url;
+                      const fullPhotoUrl = typeof photoItem === 'string' ? photoItem : photoItem?.url;
+                      const thumbPhotoUrl = typeof photoItem === 'string'
+                        ? photoItem
+                        : (photoItem?.thumbnail_url || photoItem?.thumbnailUrl || photoItem?.url);
                       const photoType = typeof photoItem === 'object' ? (photoItem?.type || 'progress') : 'issue';
                       const photoCap = typeof photoItem === 'object' ? photoItem?.caption : '';
                       const photoDate = typeof photoItem === 'object' && photoItem?.created_at
                         ? String(photoItem.created_at).split('T')[0]
                         : (selectedPin.createdAt || selectedPin.created_at ? String(selectedPin.createdAt || selectedPin.created_at).split('T')[0] : 'Recent');
                       const tr = resolveTradeInfo(selectedPin);
-                      const isBroken = !photoUrl || Boolean(failedPhotoKeys[photoKey]);
+                      const isBroken = !thumbPhotoUrl || Boolean(failedPhotoKeys[photoKey]);
 
                       return (
                         <div
@@ -1680,7 +1683,7 @@ export default function BlueprintViewer({
                             gridLocation: selectedPin.gridLocation || selectedPin.grid_location || '—',
                             date: photoDate,
                             capturedBy: (typeof photoItem === 'object' && photoItem?.uploaded_by) || selectedPin.createdBy || selectedPin.created_by_name || 'Field Lead',
-                            url: photoUrl
+                            url: fullPhotoUrl || thumbPhotoUrl
                           })}
                           style={{
                             position: 'relative',
@@ -1702,8 +1705,9 @@ export default function BlueprintViewer({
                             </span>
                           ) : (
                             <img
-                              src={photoUrl}
+                              src={thumbPhotoUrl}
                               alt={photoCap || 'Field progress photo'}
+                              loading="lazy"
                               onError={() => setFailedPhotoKeys((prev) => ({ ...prev, [photoKey]: true }))}
                               style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                             />

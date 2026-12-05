@@ -33,6 +33,7 @@ import {
 import confetti from 'canvas-confetti';
 import { api } from '../services/api';
 import { hasCapability } from '../data/rbac';
+import { buildCompressedPhotoFormData } from '../utils/imageCompressor';
 import PhotoZoomLightbox from './PhotoZoomLightbox';
 import { computeSubcontractorInitials } from './CircleStampModal';
 
@@ -169,11 +170,11 @@ export default function PinDetailModal({
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const formData = new FormData();
-    formData.append('photo', file);
-    formData.append('caption', currentUser?.role === 'sub_contractor' ? 'Resolution work photo' : 'Field inspection photo');
-    formData.append('uploaded_by', currentUser?.name || 'Field Inspector');
-    formData.append('type', currentUser?.role === 'sub_contractor' ? 'work_completed' : 'issue');
+    const formData = await buildCompressedPhotoFormData(file, {
+      caption: currentUser?.role === 'sub_contractor' ? 'Resolution work photo' : 'Field inspection photo',
+      uploaded_by: currentUser?.name || 'Field Inspector',
+      type: currentUser?.role === 'sub_contractor' ? 'work_completed' : 'issue',
+    });
 
     try {
       await api.uploadPhoto(pin.id, formData);
@@ -904,7 +905,7 @@ export default function PinDetailModal({
                             title="Click to Zoom In / Inspect Photo"
                           >
                             <img
-                              src={ph.url}
+                              src={ph.thumbnail_url || ph.url}
                               alt="Punch photo"
                               style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                             />

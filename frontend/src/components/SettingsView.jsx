@@ -54,9 +54,8 @@ export default function SettingsView({
     pdfRenderDpi: '300',
     autoArchiveVersions: true,
 
-    // Photos
-    photoCompression: 'high',
-    maxUploadSizeMb: 25,
+    // Photos (deprecated local view state — live presets live in SettingsPage)
+    maxUploadSizeMb: 15,
     autoTimestampWatermark: true
   });
 
@@ -405,18 +404,6 @@ export default function SettingsView({
               </div>
 
               <div className="settings-field-group">
-                <div className="settings-field">
-                  <label>Photo Quality / Compression</label>
-                  <select
-                    value={settings.photoCompression}
-                    onChange={(e) => setSettings({ ...settings, photoCompression: e.target.value })}
-                  >
-                    <option value="high">High Quality (Balanced 1920x1080)</option>
-                    <option value="original">Original Full Resolution (Raw uncompressed)</option>
-                    <option value="compact">Compact (Low bandwidth / 3G Field)</option>
-                  </select>
-                </div>
-
                 <div className="settings-toggle-row">
                   <div>
                     <div className="settings-toggle-label">Automate Date & GPS Timestamp Watermark</div>

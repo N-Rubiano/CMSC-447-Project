@@ -13,11 +13,13 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.auth import create_token
 from app.database import init_db
+from app.seed import seed_baseline_workspace
 
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_db():
-    """Ensure database schema is initialized before running tests."""
+    """Ensure database schema is initialized and baseline workspace seeded before tests."""
     init_db()
+    seed_baseline_workspace()
 
 @pytest.fixture(scope="session")
 def client():

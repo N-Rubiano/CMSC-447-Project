@@ -208,7 +208,7 @@ export default function PhotosView({
                 onClick={() => setLightboxPhoto(photo)}
                 title="Click to Zoom In / Inspect Photo"
               >
-                <img src={photo.url} alt={photo.caption || 'Field photo'} />
+                <img src={photo.thumbnail_url || photo.url} alt={photo.caption || 'Field photo'} loading="lazy" />
                 <div className="photo-badge-type">
                   {photo.type === 'work_completed' ? 'Resolution Photo' : 'Issue Photo'}
                 </div>

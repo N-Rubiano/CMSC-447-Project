@@ -76,7 +76,7 @@ app.mount("/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
 
 # Serve frontend production build if available
 FRONTEND_DIST = Path(__file__).parent.parent.parent / "frontend" / "dist"
-if FRONTEND_DIST.exists():
+if (FRONTEND_DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
 
 # ---------------------------------------------------------------------------
@@ -137,6 +137,11 @@ def spa_fallback(full_path: str):
 async def on_startup():
     try:
         init_db()
+        if os.getenv("RUN_STARTUP_SEED", "false").lower() == "true":
+            from .seed import seed_admin_account, seed_baseline_workspace
+
+            seed_baseline_workspace()
+            seed_admin_account()
         db_type = "PostgreSQL" if settings.use_postgres else "SQLite"
         print(f"🚀 PunchList Pro API (Python/FastAPI) starting on port {settings.PORT}")
         print(f"📦 Database: {db_type}")

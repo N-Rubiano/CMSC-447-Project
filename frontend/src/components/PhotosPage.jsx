@@ -109,6 +109,7 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
         byKey.set(key, {
           id: entryId,
           url,
+          thumbnailUrl: (typeof entry === 'object' && (entry?.thumbnail_url || entry?.thumbnailUrl)) || url,
           type: String(rawType).toLowerCase(),
           stageLabel: formatStageLabel(rawType),
           title: pin.title || 'Field Observation',
@@ -142,6 +143,7 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
       byKey.set(key, {
         id: sp.id,
         url: sp.url,
+        thumbnailUrl: sp.thumbnail_url || sp.thumbnailUrl || sp.url,
         type: String(sp.type || 'progress').toLowerCase(),
         stageLabel: formatStageLabel(sp.type),
         title: sp.pin_title || pin?.title || 'Field Observation',
@@ -292,7 +294,7 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
                   ) : (
                     <img
                       className="photo-tile__img"
-                      src={photo.url}
+                      src={photo.thumbnailUrl || photo.url}
                       alt={photo.title}
                       loading="lazy"
                       onError={() => setBrokenPhotoIds((prev) => ({ ...prev, [photo.id]: true }))}

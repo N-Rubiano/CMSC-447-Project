@@ -182,7 +182,8 @@ describe('Progress Photos, Discussions & API Auth', () => {
       photos: [
         {
           id: `pht-bulk-${idx + 1}`,
-          url: `https://example.com/photo-${idx + 1}.jpg`,
+          url: `https://example.com/photo-${idx + 1}-full.webp`,
+          thumbnail_url: `https://example.com/photo-${idx + 1}-thumb.webp`,
           type: 'progress',
           caption: `Caption ${idx + 1}`,
           uploaded_by: 'Satya Thakur',
@@ -203,9 +204,12 @@ describe('Progress Photos, Discussions & API Auth', () => {
     expect(screen.getByText('All (16)')).toBeInTheDocument();
     const tiles = container.querySelectorAll('.photos-grid .photo-tile');
     expect(tiles).toHaveLength(16);
+    expect(tiles[0].querySelector('img').getAttribute('src')).toBe('https://example.com/photo-1-thumb.webp');
 
     fireEvent.click(tiles[0]);
-    expect(screen.getByRole('dialog', { name: 'Field Check 1' })).toBeInTheDocument();
+    const dialog = screen.getByRole('dialog', { name: 'Field Check 1' });
+    expect(dialog).toBeInTheDocument();
+    expect(dialog.querySelector('img').getAttribute('src')).toBe('https://example.com/photo-1-full.webp');
     expect(screen.getByRole('button', { name: /Open Punch Item on Blueprint/i })).toBeInTheDocument();
   });
 });

@@ -671,10 +671,10 @@ def init_db():
                 conn.execute(text(
                     "CREATE TABLE IF NOT EXISTS _schema_migrations (version VARCHAR(64) PRIMARY KEY, applied_at TIMESTAMPTZ DEFAULT NOW())"
                 ))
-                migrated = conn.execute(text("SELECT 1 FROM _schema_migrations WHERE version = 'v3_onboarding' LIMIT 1")).scalar()
+                migrated = conn.execute(text("SELECT 1 FROM _schema_migrations WHERE version = 'v4_photo_thumbnails' LIMIT 1")).scalar()
                 if not migrated:
                     _run_migrations(conn)
-                    conn.execute(text("INSERT INTO _schema_migrations (version) VALUES ('v3_onboarding') ON CONFLICT DO NOTHING"))
+                    conn.execute(text("INSERT INTO _schema_migrations (version) VALUES ('v4_photo_thumbnails') ON CONFLICT DO NOTHING"))
                 conn.execute(text("""
                     CREATE TABLE IF NOT EXISTS role_permissions (
                         role TEXT PRIMARY KEY,
@@ -718,6 +718,13 @@ def init_db():
                         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_users_invitation_token ON users(invitation_token)"))
                     except Exception:
                         pass
+                    # Ensure pin_photos.thumbnail_url exists on legacy SQLite databases
+                    try:
+                        photo_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(pin_photos)")).fetchall()}
+                        if "thumbnail_url" not in photo_cols:
+                            conn.execute(text("ALTER TABLE pin_photos ADD COLUMN thumbnail_url TEXT"))
+                    except Exception:
+                        pass
                     conn.execute(text("""
                         CREATE TABLE IF NOT EXISTS role_permissions (
                             role TEXT PRIMARY KEY,
@@ -745,92 +752,7 @@ def init_db():
         else:
             raise
 
-    seed_admin_account()
 
-
-def seed_admin_account():
-    """
-    Ensure the canonical administrator account (uw61778@umbc.edu) is active in the database.
-    Also clean up legacy demo accounts so they are not resurrected.
-    """
-    now_dt = datetime.now(timezone.utc)
-    now_iso = now_dt.isoformat()
-    is_pg = settings.use_postgres
-
-    # 1. Clean up legacy demo accounts and demo-only project memberships
-    try:
-        execute_write(
-            "DELETE FROM users WHERE email LIKE '%@punchlistpro.demo' OR email IN ('admin@punchlist.pro', 'gc@punchlist.pro', 'sub@punchlist.pro')"
-        )
-        execute_write(
-            "DELETE FROM project_members WHERE id LIKE 'pm-%' OR project_id IN ('proj-demo-1', 'proj-demo-2', 'proj-2', 'proj-3')"
-        )
-        execute_write(
-            "DELETE FROM projects WHERE id IN ('proj-demo-1', 'proj-demo-2', 'proj-2', 'proj-3')"
-        )
-    except Exception as e:
-        print(f"⚠️  Demo cleanup notice: {e}")
-
-    # 2. Ensure company exists
-    upsert_company = (
-        "INSERT INTO companies (id,name,type,trade,created_at) VALUES (:id,:name,:type,:trade,:now) ON CONFLICT (id) DO NOTHING"
-        if is_pg else
-        "INSERT OR IGNORE INTO companies (id,name,type,trade,created_at) VALUES (:id,:name,:type,:trade,:now)"
-    )
-    admin_company = {
-        "id": "cmp-gc-1",
-        "name": "UMBC Facility Operations",
-        "type": "owner",
-        "trade": "Facility Management",
-        "now": now_iso
-    }
-    try:
-        execute_write(upsert_company, admin_company)
-    except Exception as e:
-        print(f"⚠️  Company upsert notice: {e}")
-
-    # Ensure canonical projects exist
-    upsert_project = (
-        "INSERT INTO projects (id,name,code,address,status,created_at) VALUES (:id,:name,:code,:address,:status,:now) ON CONFLICT (id) DO NOTHING"
-        if is_pg else
-        "INSERT OR IGNORE INTO projects (id,name,code,address,status,created_at) VALUES (:id,:name,:code,:address,:status,:now)"
-    )
-    for p in [
-        {"id": "proj-1", "name": "UMBC Campus & Harbor Point", "code": "UMBC-2026", "address": "1000 Hilltop Circle, Baltimore, MD 21250", "status": "active", "now": now_iso},
-    ]:
-        try:
-            execute_write(upsert_project, p)
-        except Exception:
-            pass
-
-    # 3. Ensure uw61778@umbc.edu exists with password Thakur@531
-    table_name = "public.users" if settings.use_postgres else "users"
-    try:
-        existing_admin = execute_one(
-            f"SELECT id, email FROM {table_name} WHERE LOWER(email) = 'uw61778@umbc.edu'"
-        )
-        import bcrypt as _bcrypt
-        pw_hash = _bcrypt.hashpw(b"Thakur@531", _bcrypt.gensalt(12)).decode()
-        if existing_admin:
-            execute_write(
-                f"UPDATE {table_name} SET role = 'admin', status = 'active', must_reset_password = FALSE, company = 'UMBC Facility Operations', company_id = 'cmp-gc-1' WHERE LOWER(email) = 'uw61778@umbc.edu'"
-            )
-            print("✅ Admin account uw61778@umbc.edu verified active.")
-        else:
-            admin_id = str(uuid.uuid4())
-            execute_write(
-                f"INSERT INTO {table_name} (id,name,email,role,company,company_id,password_hash,status,must_reset_password,created_at,updated_at) "
-                "VALUES (:id,'Satya Thakur','uw61778@umbc.edu','admin','UMBC Facility Operations','cmp-gc-1',:pw,'active',FALSE,:now,:now)",
-                {"id": admin_id, "pw": pw_hash, "now": now_iso}
-            )
-            print("✅ Seeded administrator: uw61778@umbc.edu (admin)")
-    except Exception as e:
-        print(f"⚠️  Admin seed error: {e}")
-
-
-def seed_demo_accounts():
-    """Backwards compatibility alias."""
-    seed_admin_account()
 # ---------------------------------------------------------------------------
 # Helper: run a raw SQL query and return rows as list[dict]
 # ---------------------------------------------------------------------------
@@ -944,64 +866,4 @@ def get_audit_logs(project_id: str | None = None, pin_id: str | None = None) -> 
             {"pin_id": pin_id},
         )
     return execute_query("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 200")
-
-
-# ---------------------------------------------------------------------------
-# Demo seed data (mirrors the Node.js in-memory seed)
-# ---------------------------------------------------------------------------
-
-def _seed_demo_data():
-    """Insert demo users and companies only if the users table is empty."""
-    existing = execute_one("SELECT COUNT(*) as cnt FROM users")
-    if existing and int(existing.get("cnt", 0)) > 0:
-        return
-
-    import bcrypt as _bcrypt
-
-    def _hash(pw: str) -> str:
-        return _bcrypt.hashpw(pw.encode(), _bcrypt.gensalt()).decode()
-
-    now = datetime.now(timezone.utc).isoformat()
-    is_pg = settings.use_postgres
-    upsert_company = (
-        "INSERT INTO companies (id,name,type,trade,created_at) VALUES (:id,:name,:type,:trade,:now) ON CONFLICT (id) DO NOTHING"
-        if is_pg else
-        "INSERT OR IGNORE INTO companies (id,name,type,trade,created_at) VALUES (:id,:name,:type,:trade,:now)"
-    )
-    upsert_user = (
-        "INSERT INTO users (id,name,email,role,company,company_id,password_hash,created_at,updated_at) VALUES (:id,:name,:email,:role,:company,:company_id,:pw,:now,:now) ON CONFLICT (id) DO NOTHING"
-        if is_pg else
-        "INSERT OR IGNORE INTO users (id,name,email,role,company,company_id,password_hash,created_at,updated_at) VALUES (:id,:name,:email,:role,:company,:company_id,:pw,:now,:now)"
-    )
-
-    upsert_project = (
-        "INSERT INTO projects (id,name,code,address,status,created_at) VALUES (:id,:name,:code,:address,:status,:now) ON CONFLICT (id) DO NOTHING"
-        if is_pg else
-        "INSERT OR IGNORE INTO projects (id,name,code,address,status,created_at) VALUES (:id,:name,:code,:address,:status,:now)"
-    )
-
-    companies = [
-        {"id": "cmp-gc-1", "name": "Apex Construction Group", "type": "contractor", "trade": "General Contractor", "now": now},
-        {"id": "cmp-sub-1", "name": "Metro Plumbing", "type": "subcontractor", "trade": "Plumbing", "now": now},
-        {"id": "cmp-sub-2", "name": "Apex Concrete", "type": "subcontractor", "trade": "Concrete", "now": now},
-        {"id": "cmp-sub-3", "name": "Summit Electric", "type": "subcontractor", "trade": "Electrical", "now": now},
-    ]
-    users = [
-        {"id": "usr-admin-1", "name": "Satya Thakur", "email": "uw61778@umbc.edu", "role": "admin", "company": "UMBC Facility Operations", "company_id": "cmp-gc-1", "pw": _hash("Thakur@531"), "now": now},
-    ]
-    projects = [
-        {"id": "proj-1", "name": "UMBC Campus & Harbor Point", "code": "UMBC-2026", "address": "1000 Hilltop Circle, Baltimore, MD 21250", "status": "active", "now": now},
-        {"id": "proj-2", "name": "Apex Innovation Center", "code": "AIC-2026", "address": "100 Technology Square, Cambridge, MA 02139", "status": "active", "now": now},
-    ]
-
-    try:
-        for c in companies:
-            execute_write(upsert_company, c)
-        for u in users:
-            execute_write(upsert_user, u)
-        for p in projects:
-            execute_write(upsert_project, p)
-        print("✅ Demo seed data inserted.")
-    except Exception as e:
-        print(f"⚠️  Seed skipped or partial: {e}")
 

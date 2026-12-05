@@ -1,6 +1,7 @@
 import { io } from 'socket.io-client';
 import Dexie from 'dexie';
 import { supabase, signInWithPassword, signOut as supabaseSignOut, isSupabaseConfigured } from './supabase';
+import { buildCompressedPhotoFormData } from '../utils/imageCompressor';
 
 // -------------------------------------------------------------
 // IndexedDB for Offline-First Field Work (Lazily initialized)
@@ -416,10 +417,10 @@ export const api = {
 
     if (photoFile) {
       try {
-        const formData = new FormData();
-        formData.append('photo', photoFile);
-        formData.append('caption', pinData.title || 'Inspection Photo');
-        formData.append('type', 'issue');
+        const formData = await buildCompressedPhotoFormData(photoFile, {
+          caption: pinData.title || 'Inspection Photo',
+          type: 'issue',
+        });
         const photo = await this.uploadPhoto(created.id, formData);
         created.photos = [photo];
       } catch (err) {

@@ -26,6 +26,7 @@ import {
   resetRolePermissionsLocal,
 } from '../data/rbac';
 import { api } from '../services/api';
+import { getPhotoCompressionPreset, setPhotoCompressionPreset } from '../utils/imageCompressor';
 import './SettingsRbacMatrix.css';
 
 const PRESET_AVATARS = [
@@ -98,6 +99,10 @@ export default function SettingsPage({ currentUser, onUpdateUser }) {
   const [activeTab, setActiveTab] = useState('profile');
   const [settings, setSettings] = useState(() => ({
     ...INITIAL_SETTINGS,
+    fieldDefaults: {
+      ...INITIAL_SETTINGS.fieldDefaults,
+      photoCompression: getPhotoCompressionPreset(),
+    },
     offlineSync: api.getOfflineSyncPrefs ? api.getOfflineSyncPrefs() : INITIAL_SETTINGS.offlineSync,
     permissions: getEffectiveRolePermissions()
   }));
@@ -175,6 +180,9 @@ export default function SettingsPage({ currentUser, onUpdateUser }) {
     if (e && e.preventDefault) e.preventDefault();
     if (activeTab === 'offline' && api.saveOfflineSyncPrefs) {
       api.saveOfflineSyncPrefs(settings.offlineSync);
+    }
+    if (activeTab === 'defaults') {
+      setPhotoCompressionPreset(settings.fieldDefaults?.photoCompression || 'high');
     }
     if (activeTab === 'permissions') {
       setRbacBusy(true);
@@ -1311,6 +1319,34 @@ export default function SettingsPage({ currentUser, onUpdateUser }) {
                     <span className="toggle-slider" />
                   </label>
                 </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="photo-compression-preset"
+                  style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink)', marginBottom: 6 }}
+                >
+                  Photo Upload Compression
+                </label>
+                <select
+                  id="photo-compression-preset"
+                  value={settings.fieldDefaults.photoCompression || 'high'}
+                  onChange={(e) => {
+                    const nextPreset = e.target.value;
+                    setPhotoCompressionPreset(nextPreset);
+                    setSettings({
+                      ...settings,
+                      fieldDefaults: { ...settings.fieldDefaults, photoCompression: nextPreset }
+                    });
+                  }}
+                  className="select-field"
+                >
+                  <option value="high">High Clarity (1920px WebP full + 320px thumbnail)</option>
+                  <option value="compact">Field Cellular (1280px WebP full + 320px thumbnail)</option>
+                </select>
+                <p style={{ fontSize: 11.5, color: 'var(--text-muted)', margin: '6px 0 0' }}>
+                  Applies automatically to camera uploads. Architectural blueprint PDFs bypass compression cleanly.
+                </p>
               </div>
 
               <button onClick={handleSave} className="btn btn-primary" style={{ height: 38, alignSelf: 'flex-start', marginTop: 6 }}>

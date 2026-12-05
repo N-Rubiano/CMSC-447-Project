@@ -46,9 +46,19 @@ class Settings:
     )
     MAX_FILE_SIZE_MB: int = int(os.getenv("MAX_FILE_SIZE_MB", "150"))
 
-    # Supabase Authentication
+    # Supabase Authentication & Storage
     SUPABASE_URL: str = os.getenv("SUPABASE_URL", "")
     SUPABASE_SERVICE_ROLE_KEY: str = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+
+    # Provider-agnostic Object Storage (`supabase` | `s3` | `local`)
+    STORAGE_PROVIDER: str = os.getenv("STORAGE_PROVIDER", "").strip().lower()
+    S3_ENDPOINT_URL: str = os.getenv("S3_ENDPOINT_URL", "").strip()
+    S3_REGION: str = os.getenv("S3_REGION", "auto").strip() or "auto"
+    S3_BUCKET_NAME: str = os.getenv("S3_BUCKET_NAME", "").strip()
+    S3_ACCESS_KEY: str = os.getenv("S3_ACCESS_KEY", "").strip()
+    S3_SECRET_KEY: str = os.getenv("S3_SECRET_KEY", "").strip()
+    S3_PUBLIC_BASE_URL: str = os.getenv("S3_PUBLIC_BASE_URL", "").strip()
+    S3_FORCE_PATH_STYLE: bool = os.getenv("S3_FORCE_PATH_STYLE", "true").lower() == "true"
 
 
     @property

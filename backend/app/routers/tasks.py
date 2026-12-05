@@ -32,7 +32,13 @@ from fastapi.responses import StreamingResponse
 from ..auth import get_current_user
 from ..database import add_audit_log, execute_one, execute_query, execute_write, get_audit_logs, settings
 from ..permissions import can_user_access_project, has_permission
-from ..services.storage import get_writable_uploads_dir, persist_local_upload, upload_to_supabase_storage
+from ..services.image_processor import process_field_photo
+from ..services.storage import (
+    delete_from_supabase_storage,
+    get_writable_uploads_dir,
+    persist_local_upload,
+    upload_to_supabase_storage,
+)
 from ..services.task_validator import (
     CSV_COLUMN_SPEC,
     get_all_subcontractors,
@@ -98,15 +104,64 @@ def generate_task_id(project_id: str) -> tuple[int, str]:
     return next_num, f"TASK-{str(next_num).zfill(5)}"
 
 
-def _save_upload(file: UploadFile) -> str:
-    ext = Path(file.filename or "file").suffix
-    filename = f"{int(datetime.now().timestamp()*1000)}-{uuid.uuid4().hex}{ext}"
+def _save_upload(
+    file: UploadFile,
+    thumbnail_file: Optional[UploadFile] = None,
+) -> tuple[str, Optional[str]]:
+    ext = Path(file.filename or "file").suffix.lower()
     content = file.file.read()
-    public_url = upload_to_supabase_storage(
-        content, filename, file.content_type or "application/octet-stream", bucket="pin-photos", label="attachment"
+    is_video = ext in (".mp4", ".mov", ".avi", ".webm")
+
+    if is_video or ext == ".pdf":
+        filename = f"{int(datetime.now().timestamp()*1000)}-{uuid.uuid4().hex}{ext}"
+        public_url = upload_to_supabase_storage(
+            content, filename, file.content_type or "application/octet-stream", bucket="pin-photos", label="attachment"
+        )
+        persist_local_upload(content, filename, public_url=public_url)
+        return public_url or f"/uploads/{filename}", None
+
+    client_thumb_bytes: Optional[bytes] = None
+    if thumbnail_file is not None and hasattr(thumbnail_file, "file"):
+        raw_thumb = thumbnail_file.file.read()
+        if raw_thumb:
+            client_thumb_bytes = raw_thumb
+
+    assets = process_field_photo(
+        content,
+        filename=file.filename or "photo.jpg",
+        content_type=file.content_type,
+        client_thumb_bytes=client_thumb_bytes,
     )
-    persist_local_upload(content, filename, public_url=public_url)
-    return public_url or f"/uploads/{filename}"
+    stamp = int(datetime.now().timestamp() * 1000)
+    token = uuid.uuid4().hex
+    filename = f"{stamp}-{token}{assets.full_ext}"
+    public_url = upload_to_supabase_storage(
+        assets.full_bytes,
+        filename,
+        assets.full_content_type or "application/octet-stream",
+        bucket="pin-photos",
+        label="attachment",
+    )
+    persist_local_upload(assets.full_bytes, filename, public_url=public_url)
+    full_url = public_url or f"/uploads/{filename}"
+
+    thumb_url: Optional[str] = None
+    if assets.thumb_bytes:
+        thumb_filename = f"thumbs/{stamp}-{token}{assets.thumb_ext}"
+        try:
+            thumb_public = upload_to_supabase_storage(
+                assets.thumb_bytes,
+                thumb_filename,
+                assets.thumb_content_type or "image/webp",
+                bucket="pin-photos",
+                label="attachment thumbnail",
+            )
+            persist_local_upload(assets.thumb_bytes, thumb_filename, public_url=thumb_public)
+            thumb_url = thumb_public or f"/uploads/{thumb_filename}"
+        except Exception:
+            delete_from_supabase_storage(full_url, default_bucket="pin-photos")
+            raise
+    return full_url, thumb_url
 
 
 # ---------------------------------------------------------------------------
@@ -511,6 +566,7 @@ async def add_task_comment(task_id: str, body: dict, current_user: dict = Depend
 async def upload_task_attachment(
     task_id: str,
     file: UploadFile = File(...),
+    thumbnail: Optional[UploadFile] = File(None),
     caption: str = Form(""),
     current_user: dict = Depends(get_current_user),
 ):
@@ -520,20 +576,35 @@ async def upload_task_attachment(
     if not task:
         raise HTTPException(404, "Task not found.")
 
-    file_url = _save_upload(file)
+    file_url, thumb_url = _save_upload(file, thumbnail_file=thumbnail)
     ext = Path(file.filename or "").suffix.lower()
     is_video = ext in (".mp4", ".mov", ".avi", ".webm")
     ftype = "video" if is_video else "photo"
     att_id = f"att-{uuid.uuid4().hex[:8]}"
     now = datetime.now(timezone.utc).isoformat()
+    final_thumb = None if is_video else (thumb_url or file_url)
 
-    execute_write(
-        """INSERT INTO pin_photos (id,pin_id,type,url,thumbnail_url,caption,uploaded_by,uploaded_by_id,created_at)
-           VALUES (:id,:pid,:type,:url,:thumb,:cap,:by,:byid,:now)""",
-        dict(id=att_id, pid=task_id, type=ftype, url=file_url,
-             thumb=None if is_video else file_url, cap=caption,
-             by=current_user.get("name"), byid=current_user.get("id"), now=now),
-    )
+    try:
+        execute_write(
+            """INSERT INTO pin_photos (id,pin_id,type,url,thumbnail_url,caption,uploaded_by,uploaded_by_id,created_at)
+               VALUES (:id,:pid,:type,:url,:thumb,:cap,:by,:byid,:now)""",
+            dict(
+                id=att_id,
+                pid=task_id,
+                type=ftype,
+                url=file_url,
+                thumb=final_thumb,
+                cap=caption,
+                by=current_user.get("name"),
+                byid=current_user.get("id"),
+                now=now,
+            ),
+        )
+    except Exception:
+        delete_from_supabase_storage(file_url, default_bucket="pin-photos")
+        if final_thumb and final_thumb != file_url:
+            delete_from_supabase_storage(final_thumb, default_bucket="pin-photos")
+        raise
 
     att = execute_one("SELECT * FROM pin_photos WHERE id=:id", {"id": att_id})
     await sio.emit("task:attachment", {"taskId": task_id, "attachment": att},

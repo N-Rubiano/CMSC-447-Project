@@ -5,6 +5,7 @@ import { api, getSocket } from './services/api';
 import { supabase } from './services/supabase';
 import { hasCapability, hydrateRolePermissions } from './data/rbac';
 import { normalizePin, normalizePinComment, normalizePinHistoryEntry } from './utils/pinNormalize';
+import { buildCompressedPhotoFormData } from './utils/imageCompressor';
 
 // ── Lazy-loaded pages: each becomes its own JS chunk ───────────────────────
 // Chunks only download when the user first visits that section.
@@ -1133,10 +1134,12 @@ export default function App() {
 
   const handleUploadPinPhoto = async (pinId, file, { type = 'progress', caption = '' } = {}) => {
     if (!pinId || !file) return null;
-    const formData = new FormData();
-    formData.append('photo', file);
-    formData.append('type', type);
-    formData.append('caption', caption || `${type === 'progress' ? 'Progress' : type === 'resolved' ? 'Completion' : 'Inspection'} photo`);
+    const resolvedCaption =
+      caption || `${type === 'progress' ? 'Progress' : type === 'resolved' ? 'Completion' : 'Inspection'} photo`;
+    const formData = await buildCompressedPhotoFormData(file, {
+      type,
+      caption: resolvedCaption,
+    });
 
     const uploaded = await api.uploadPhoto(pinId, formData);
     const normHist = normalizePinHistoryEntry({

@@ -25,7 +25,13 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Q
 from ..auth import get_current_user
 from ..database import execute_query, execute_one, execute_write, add_audit_log, get_audit_logs, settings
 from ..permissions import can_user_access_project, can_user_access_pin, has_permission, validate_status_transition
-from ..services.storage import get_writable_uploads_dir, persist_local_upload, upload_to_supabase_storage
+from ..services.image_processor import process_field_photo
+from ..services.storage import (
+    delete_from_supabase_storage,
+    get_writable_uploads_dir,
+    persist_local_upload,
+    upload_to_supabase_storage,
+)
 from ..sio import sio
 
 router = APIRouter(tags=["pins"])
@@ -51,6 +57,13 @@ def _clean_assignee_name(val: Optional[str]) -> Optional[str]:
     if not txt or txt.lower() == "unassigned":
         return None
     return txt
+
+
+def _normalize_photo_row(ph: dict) -> dict:
+    item = dict(ph)
+    if not item.get("thumbnail_url") and item.get("url"):
+        item["thumbnail_url"] = item["url"]
+    return item
 
 
 def _enrich_pins_list(pins: list, include_details: bool = False) -> list:
@@ -95,7 +108,7 @@ def _enrich_pins_list(pins: list, include_details: bool = False) -> list:
         for ph in raw_photos:
             pid = str(ph.get("pin_id") or "")
             if pid in pin_ids:
-                photos_by_pin.setdefault(pid, []).append(ph)
+                photos_by_pin.setdefault(pid, []).append(_normalize_photo_row(ph))
 
         for cm in raw_comments:
             pid = str(cm.get("pin_id") or "")
@@ -201,7 +214,10 @@ def _resolve_assignment_fields(
     }
 
 
-async def _save_upload(file: UploadFile) -> str:
+async def _save_upload_with_thumbnail(
+    file: UploadFile,
+    thumbnail_file: Optional[UploadFile] = None,
+) -> tuple[str, Optional[str]]:
     ext = Path(file.filename or "photo.jpg").suffix.lower() or ".jpg"
     if ext in DISALLOWED_PHOTO_EXTENSIONS:
         raise HTTPException(415, f"Unsupported or unsafe photo extension: {ext}")
@@ -211,16 +227,58 @@ async def _save_upload(file: UploadFile) -> str:
     if len(content) > MAX_PHOTO_BYTES:
         raise HTTPException(413, "Photo exceeds 15 MB maximum upload size.")
 
-    filename = f"{int(datetime.now().timestamp()*1000)}-{uuid.uuid4().hex}{ext}"
-    public_url = upload_to_supabase_storage(
+    client_thumb_bytes: Optional[bytes] = None
+    if thumbnail_file is not None and hasattr(thumbnail_file, "read"):
+        thumb_ext = Path(getattr(thumbnail_file, "filename", None) or "thumb.webp").suffix.lower() or ".webp"
+        if thumb_ext not in DISALLOWED_PHOTO_EXTENSIONS:
+            raw_thumb = await thumbnail_file.read()
+            if raw_thumb and len(raw_thumb) <= MAX_PHOTO_BYTES:
+                client_thumb_bytes = raw_thumb
+
+    assets = process_field_photo(
         content,
+        filename=file.filename or "photo.jpg",
+        content_type=file.content_type,
+        client_thumb_bytes=client_thumb_bytes,
+    )
+
+    stamp = int(datetime.now().timestamp() * 1000)
+    base_token = uuid.uuid4().hex
+    filename = f"{stamp}-{base_token}{assets.full_ext}"
+    public_url = upload_to_supabase_storage(
+        assets.full_bytes,
         filename,
-        file.content_type or "image/jpeg",
+        assets.full_content_type or "image/jpeg",
         bucket="pin-photos",
         label="photo",
     )
-    persist_local_upload(content, filename, public_url=public_url)
-    return public_url or f"/uploads/{filename}"
+    persist_local_upload(assets.full_bytes, filename, public_url=public_url)
+    full_url = public_url or f"/uploads/{filename}"
+
+    thumb_url: Optional[str] = None
+    if assets.thumb_bytes:
+        thumb_filename = f"thumbs/{stamp}-{base_token}{assets.thumb_ext}"
+        try:
+            thumb_public = upload_to_supabase_storage(
+                assets.thumb_bytes,
+                thumb_filename,
+                assets.thumb_content_type or "image/webp",
+                bucket="pin-photos",
+                label="photo thumbnail",
+            )
+            persist_local_upload(assets.thumb_bytes, thumb_filename, public_url=thumb_public)
+            thumb_url = thumb_public or f"/uploads/{thumb_filename}"
+        except Exception:
+            delete_from_supabase_storage(full_url, default_bucket="pin-photos")
+            raise
+
+    return full_url, thumb_url
+
+
+async def _save_upload(file: UploadFile) -> str:
+    """Backwards-compatible helper returning only the primary uploaded URL."""
+    full_url, _ = await _save_upload_with_thumbnail(file)
+    return full_url
 
 
 # ---------------------------------------------------------------------------
@@ -291,7 +349,8 @@ def get_pin(pin_id: str, current_user: dict = Depends(get_current_user)):
         raise HTTPException(403, "Forbidden: You do not have permission to view this punch item.")
 
     pin = _enrich_pins_list([pin])[0]
-    photos = execute_query("SELECT * FROM pin_photos WHERE pin_id=:pid ORDER BY created_at ASC", {"pid": pin_id})
+    raw_photos = execute_query("SELECT * FROM pin_photos WHERE pin_id=:pid ORDER BY created_at ASC", {"pid": pin_id})
+    photos = [_normalize_photo_row(ph) for ph in raw_photos]
     comments = execute_query(
         """SELECT c.*, u.name as author_name, u.role as author_role, u.avatar_url as author_avatar, u.company as author_company
            FROM comments c LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(c.author_id AS TEXT)
@@ -393,17 +452,30 @@ async def create_pin(body: dict, current_user: dict = Depends(get_current_user))
         ph_id = f"pht-{uuid.uuid4().hex[:8]}"
         if isinstance(ph, dict):
             ph_url = ph.get("url") or ph.get("src") or ""
+            ph_thumb = ph.get("thumbnail_url") or ph_url
             ph_cap = ph.get("caption", "") or ""
             ph_type = ph.get("type", "issue") or "issue"
         else:
             ph_url = str(ph).strip()
+            ph_thumb = ph_url
             ph_cap = ""
             ph_type = "issue"
         if not ph_url:
             continue
         execute_write(
-            "INSERT INTO pin_photos (id,pin_id,url,type,caption,uploaded_by,created_at) VALUES (:id,:pid,:url,:type,:cap,:by,:now)",
-            dict(id=ph_id, pid=pin_id, url=ph_url, type=ph_type, cap=ph_cap, by=user.get("name"), now=now),
+            "INSERT INTO pin_photos (id,pin_id,url,thumbnail_url,type,caption,uploaded_by,uploaded_by_id,created_at) "
+            "VALUES (:id,:pid,:url,:thumb,:type,:cap,:by,:byid,:now)",
+            dict(
+                id=ph_id,
+                pid=pin_id,
+                url=ph_url,
+                thumb=ph_thumb,
+                type=ph_type,
+                cap=ph_cap,
+                by=user.get("name"),
+                byid=user.get("id"),
+                now=now,
+            ),
         )
 
     created = _enrich_pins_list([execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})])[0]
@@ -628,7 +700,12 @@ async def delete_pin(pin_id: str, current_user: dict = Depends(get_current_user)
         raise HTTPException(404, "Pin not found")
     if not has_permission(current_user, "pin.delete"):
         raise HTTPException(403, "Forbidden: Your role does not have permission to delete punch items.")
+    existing_photos = execute_query("SELECT url, thumbnail_url FROM pin_photos WHERE pin_id=:id", {"id": pin_id})
     execute_write("DELETE FROM pins WHERE id=:id", {"id": pin_id})
+    for ph in existing_photos:
+        delete_from_supabase_storage(ph.get("url"), default_bucket="pin-photos")
+        if ph.get("thumbnail_url") and ph.get("thumbnail_url") != ph.get("url"):
+            delete_from_supabase_storage(ph.get("thumbnail_url"), default_bucket="pin-photos")
     add_audit_log("DELETED", project_id=pin["project_id"], pin_id=pin_id,
                   user_id=current_user.get("id"), user_name=current_user.get("name"),
                   user_role=current_user.get("role"), user_company=current_user.get("company"),
@@ -646,6 +723,8 @@ async def delete_pin(pin_id: str, current_user: dict = Depends(get_current_user)
 async def add_photo(
     pin_id: str,
     photo: Optional[UploadFile] = File(None),
+    file: Optional[UploadFile] = File(None),
+    thumbnail: Optional[UploadFile] = File(None),
     url: Optional[str] = Form(None),
     caption: str = Form(""),
     type: str = Form("issue"),
@@ -659,25 +738,52 @@ async def add_photo(
     if not can_user_access_pin(current_user, pin):
         raise HTTPException(403, "Forbidden")
 
-    photo_url = url
-    if photo:
-        photo_url = await _save_upload(photo)
+    uploaded_file = (
+        (photo if (photo is not None and hasattr(photo, "read")) else None)
+        or (file if (file is not None and hasattr(file, "read")) else None)
+    )
+    photo_url = url if isinstance(url, str) else None
+    thumb_url: Optional[str] = photo_url
+    uploaded_new_objects = False
+    if uploaded_file is not None:
+        valid_thumb = thumbnail if (thumbnail is not None and hasattr(thumbnail, "read")) else None
+        photo_url, thumb_url = await _save_upload_with_thumbnail(uploaded_file, thumbnail_file=valid_thumb)
+        uploaded_new_objects = True
     if not photo_url:
         raise HTTPException(400, "No photo file or URL provided")
 
+    final_thumb_url = thumb_url or photo_url
     photo_id = f"pht-{uuid.uuid4().hex[:8]}"
     now = datetime.now(timezone.utc).isoformat()
-    execute_write(
-        "INSERT INTO pin_photos (id,pin_id,url,type,caption,uploaded_by,created_at) VALUES (:id,:pid,:url,:type,:cap,:by,:now)",
-        dict(id=photo_id, pid=pin_id, url=photo_url, type=type, cap=caption,
-             by=current_user.get("name", "Field Inspector"), now=now),
-    )
+    try:
+        execute_write(
+            "INSERT INTO pin_photos (id,pin_id,url,thumbnail_url,type,caption,uploaded_by,uploaded_by_id,created_at) "
+            "VALUES (:id,:pid,:url,:thumb,:type,:cap,:by,:byid,:now)",
+            dict(
+                id=photo_id,
+                pid=pin_id,
+                url=photo_url,
+                thumb=final_thumb_url,
+                type=type,
+                cap=caption,
+                by=current_user.get("name", "Field Inspector"),
+                byid=current_user.get("id"),
+                now=now,
+            ),
+        )
+    except Exception:
+        if uploaded_new_objects:
+            delete_from_supabase_storage(photo_url, default_bucket="pin-photos")
+            if final_thumb_url and final_thumb_url != photo_url:
+                delete_from_supabase_storage(final_thumb_url, default_bucket="pin-photos")
+        raise
+
     add_audit_log("PHOTO_UPLOADED", project_id=pin["project_id"], pin_id=pin_id,
                   user_id=current_user.get("id"), user_name=current_user.get("name"),
                   user_role=current_user.get("role"), user_company=current_user.get("company"),
                   new_value=type, details=caption or f"Photo attached: {type}")
 
-    ph = execute_one("SELECT * FROM pin_photos WHERE id=:id", {"id": photo_id})
+    ph = _normalize_photo_row(execute_one("SELECT * FROM pin_photos WHERE id=:id", {"id": photo_id}))
     await sio.emit("photo:added", {"pinId": pin_id, "photo": ph}, room=f"project:{pin['project_id']}")
     return ph
 
@@ -744,7 +850,7 @@ def project_comments(project_id: str, current_user: dict = Depends(get_current_u
     photos_all = execute_query("SELECT * FROM pin_photos WHERE pin_id IN (SELECT id FROM pins WHERE project_id=:pid)", {"pid": project_id})
     photo_map: dict = {}
     for ph in photos_all:
-        photo_map.setdefault(ph["pin_id"], []).append(ph)
+        photo_map.setdefault(ph["pin_id"], []).append(_normalize_photo_row(ph))
 
     comments = execute_query(
         "SELECT * FROM comments WHERE pin_id IN (SELECT id FROM pins WHERE project_id=:pid) ORDER BY created_at DESC",
@@ -805,6 +911,7 @@ def project_photos(project_id: str, current_user: dict = Depends(get_current_use
         latest = pin_comments[0] if pin_comments else None
         result.append({
             "id": ph["id"], "url": ph["url"],
+            "thumbnail_url": ph.get("thumbnail_url") or ph["url"],
             "caption": ph.get("caption") or (latest["body"] if latest else pin.get("title")),
             "comment_body": (latest["body"] if latest else ph.get("caption") or pin.get("description") or ""),
             "uploaded_by": ph.get("uploaded_by") or "Field Inspector",
