@@ -61,23 +61,43 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
   const [lightboxZoom, setLightboxZoom] = useState(1);
   const [stageFilter, setStageFilter] = useState('all'); // 'all' | 'progress' | 'issue' | 'resolved'
   const [serverPhotos, setServerPhotos] = useState([]);
+  const [loadingPhotos, setLoadingPhotos] = useState(Boolean(project?.id));
   const [brokenPhotoIds, setBrokenPhotoIds] = useState({});
 
   useEffect(() => {
     let active = true;
     if (!project?.id) {
       setServerPhotos([]);
+      setLoadingPhotos(false);
       return undefined;
     }
-    api.getProjectPhotos(project.id)
+
+    let hadCached = false;
+    if (typeof api.getCachedProjectPhotos === 'function') {
+      api.getCachedProjectPhotos(project.id)
+        .then((cachedRows) => {
+          if (active && Array.isArray(cachedRows) && cachedRows.length > 0) {
+            hadCached = true;
+            setServerPhotos(cachedRows);
+            setLoadingPhotos(false);
+          }
+        })
+        .catch(() => {});
+    }
+
+    if (!hadCached) setLoadingPhotos(true);
+    Promise.resolve(api.getProjectPhotos(project.id))
       .then((rows) => {
         if (active && Array.isArray(rows)) setServerPhotos(rows);
       })
       .catch((err) => {
         console.warn('Could not load project photos:', err);
+      })
+      .finally(() => {
+        if (active) setLoadingPhotos(false);
       });
     return () => { active = false; };
-  }, [project?.id, punchItems]);
+  }, [project?.id]);
 
   const sheetById = useMemo(() => {
     const map = new Map();
@@ -178,6 +198,17 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
 
   useEffect(() => {
     if (selectedPhotoIndex === null) return;
+    // Pre-warm full-resolution adjacent slides so Prev/Next navigation feels instant
+    if (typeof Image !== 'undefined' && filteredPhotos.length > 1) {
+      const prevIdx = selectedPhotoIndex > 0 ? selectedPhotoIndex - 1 : filteredPhotos.length - 1;
+      const nextIdx = selectedPhotoIndex < filteredPhotos.length - 1 ? selectedPhotoIndex + 1 : 0;
+      for (const candidate of [filteredPhotos[prevIdx], filteredPhotos[nextIdx]]) {
+        if (candidate?.url) {
+          const preload = new Image();
+          preload.src = candidate.url;
+        }
+      }
+    }
     const onKeyDown = (e) => {
       if (e.key === 'Escape') setSelectedPhotoIndex(null);
       if (e.key === 'ArrowLeft') {
@@ -248,8 +279,20 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
         </div>
       </header>
 
-      {/* Grid of Field & Progress Photos — or empty state */}
-      {filteredPhotos.length === 0 ? (
+      {/* Grid of Field & Progress Photos — skeleton while loading, or empty state */}
+      {loadingPhotos && filteredPhotos.length === 0 ? (
+        <div className="photos-grid" aria-busy="true" aria-label="Loading field photos">
+          {Array.from({ length: 12 }).map((_, i) => (
+            <div key={i} className="card photo-tile photo-tile--skeleton" aria-hidden="true">
+              <div className="photo-tile__media photo-tile__media--skeleton" />
+              <div className="photo-tile__body">
+                <div className="photo-tile__skel-line photo-tile__skel-line--title" />
+                <div className="photo-tile__skel-line photo-tile__skel-line--meta" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : filteredPhotos.length === 0 ? (
         <div className="photos-empty">
           <div className="photos-empty__icon">
             <Camera size={22} aria-hidden="true" />
@@ -282,6 +325,12 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
                   setSelectedPhotoIndex(index);
                   setLightboxZoom(1);
                 }}
+                onMouseEnter={() => {
+                  if (photo.url && typeof Image !== 'undefined') {
+                    const pre = new Image();
+                    pre.src = photo.url;
+                  }
+                }}
                 className="card photo-tile"
                 title={tileTooltip}
               >
@@ -296,7 +345,9 @@ export default function PhotosPage({ project, sheets = [], punchItems = [], onSe
                       className="photo-tile__img"
                       src={photo.thumbnailUrl || photo.url}
                       alt={photo.title}
-                      loading="lazy"
+                      loading={index < 16 ? 'eager' : 'lazy'}
+                      decoding="async"
+                      fetchpriority={index < 8 ? 'high' : 'auto'}
                       onError={() => setBrokenPhotoIds((prev) => ({ ...prev, [photo.id]: true }))}
                     />
                   )}

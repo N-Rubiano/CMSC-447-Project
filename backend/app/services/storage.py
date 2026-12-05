@@ -114,6 +114,7 @@ def build_s3_signed_headers(
     secret_key: str,
     payload: bytes = b"",
     content_type: Optional[str] = None,
+    cache_control: Optional[str] = None,
     amz_dt: Optional[datetime] = None,
 ) -> dict[str, str]:
     """Generate AWS Signature Version 4 headers for S3/R2/MinIO REST calls."""
@@ -132,6 +133,8 @@ def build_s3_signed_headers(
         "x-amz-content-sha256": payload_hash,
         "x-amz-date": amz_date,
     }
+    if cache_control:
+        headers_to_sign["cache-control"] = cache_control
     if content_type:
         headers_to_sign["content-type"] = content_type
 
@@ -167,6 +170,8 @@ def build_s3_signed_headers(
     }
     if content_type:
         out_headers["Content-Type"] = content_type
+    if cache_control:
+        out_headers["Cache-Control"] = cache_control
     return out_headers
 
 
@@ -212,6 +217,7 @@ def _upload_to_s3(
     *,
     bucket: str,
     label: str,
+    cache_control: str = "public, max-age=31536000, immutable",
 ) -> Optional[str]:
     s3 = _s3_settings()
     is_vercel = bool(os.getenv("VERCEL"))
@@ -235,6 +241,7 @@ def _upload_to_s3(
         secret_key=s3["secret_key"],
         payload=content,
         content_type=ct,
+        cache_control=cache_control,
     )
     req = urllib.request.Request(put_url, data=content, headers=headers, method="PUT")
     try:
@@ -317,6 +324,7 @@ def _upload_to_supabase(
     *,
     bucket: str,
     label: str,
+    cache_control: str = "public, max-age=31536000, immutable",
 ) -> Optional[str]:
     base_url = _cfg_value("SUPABASE_URL").rstrip("/")
     service_key = _cfg_value("SUPABASE_SERVICE_ROLE_KEY")
@@ -336,6 +344,7 @@ def _upload_to_supabase(
         "Authorization": f"Bearer {service_key}",
         "apikey": service_key,
         "Content-Type": content_type or "application/octet-stream",
+        "Cache-Control": cache_control or "public, max-age=31536000, immutable",
         "x-upsert": "true",
     }
 
@@ -420,13 +429,18 @@ def upload_file_to_storage(
     content_type: str,
     bucket: str = "blueprints",
     label: str = "file",
+    cache_control: str = "public, max-age=31536000, immutable",
 ) -> Optional[str]:
     """Upload bytes to the configured storage provider (`supabase` | `s3` | `local`)."""
     provider = resolve_storage_provider()
     if provider == "s3":
-        return _upload_to_s3(content, filename, content_type, bucket=bucket, label=label)
+        return _upload_to_s3(
+            content, filename, content_type, bucket=bucket, label=label, cache_control=cache_control
+        )
     if provider == "supabase":
-        return _upload_to_supabase(content, filename, content_type, bucket=bucket, label=label)
+        return _upload_to_supabase(
+            content, filename, content_type, bucket=bucket, label=label, cache_control=cache_control
+        )
     return None
 
 
@@ -463,9 +477,12 @@ def upload_to_supabase_storage(
     content_type: str,
     bucket: str = "blueprints",
     label: str = "file",
+    cache_control: str = "public, max-age=31536000, immutable",
 ) -> Optional[str]:
     """Backwards-compatible entry point delegating to the configured STORAGE_PROVIDER."""
-    return upload_file_to_storage(content, filename, content_type, bucket=bucket, label=label)
+    return upload_file_to_storage(
+        content, filename, content_type, bucket=bucket, label=label, cache_control=cache_control
+    )
 
 
 def delete_from_supabase_storage(public_url: Optional[str], default_bucket: str = "documents") -> None:

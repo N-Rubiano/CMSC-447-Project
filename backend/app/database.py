@@ -37,12 +37,14 @@ def _make_engine():
             ssl_ctx.verify_mode = ssl.CERT_NONE
             connect_args["ssl_context"] = ssl_ctx
 
+        is_serverless = bool(os.getenv("VERCEL"))
         engine = create_engine(
             url,
-            pool_size=10,
-            max_overflow=20,
+            pool_size=3 if is_serverless else 10,
+            max_overflow=5 if is_serverless else 20,
             pool_timeout=30,
             pool_recycle=1800,
+            pool_pre_ping=True,
             connect_args=connect_args,
             echo=(os.getenv("DEBUG_SQL", "false").lower() == "true"),
         )
@@ -262,12 +264,20 @@ CREATE TABLE IF NOT EXISTS role_permissions (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+CREATE INDEX IF NOT EXISTS idx_project_members_user_id ON project_members(user_id);
 CREATE INDEX IF NOT EXISTS idx_sheets_project_id ON sheets(project_id);
 CREATE INDEX IF NOT EXISTS idx_pins_project_id ON pins(project_id);
 CREATE INDEX IF NOT EXISTS idx_pins_sheet_id ON pins(sheet_id);
+CREATE INDEX IF NOT EXISTS idx_pins_status ON pins(status);
+CREATE INDEX IF NOT EXISTS idx_pins_assigned_user ON pins(assigned_to_user_id);
 CREATE INDEX IF NOT EXISTS idx_pin_photos_pin_id ON pin_photos(pin_id);
+CREATE INDEX IF NOT EXISTS idx_pin_photos_pin_created ON pin_photos(pin_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pin_photos_created_at ON pin_photos(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_comments_pin_id ON comments(pin_id);
+CREATE INDEX IF NOT EXISTS idx_comments_author_id ON comments(author_id);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_project_id ON audit_logs(project_id);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_pin_id ON audit_logs(pin_id);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_documents_project_id ON documents(project_id);
 """
 
@@ -465,13 +475,21 @@ CREATE TABLE IF NOT EXISTS role_permissions (
     updated_by TEXT,
     updated_at TEXT DEFAULT (datetime('now'))
 );
+CREATE INDEX IF NOT EXISTS idx_project_members_user_id ON project_members(user_id);
 CREATE INDEX IF NOT EXISTS idx_sheets_project_id ON sheets(project_id);
 CREATE INDEX IF NOT EXISTS idx_pins_project_id ON pins(project_id);
 CREATE INDEX IF NOT EXISTS idx_pins_sheet_id ON pins(sheet_id);
+CREATE INDEX IF NOT EXISTS idx_pins_status ON pins(status);
+CREATE INDEX IF NOT EXISTS idx_pins_assigned_user ON pins(assigned_to_user_id);
 CREATE INDEX IF NOT EXISTS idx_pin_photos_pin_id ON pin_photos(pin_id);
+CREATE INDEX IF NOT EXISTS idx_pin_photos_pin_created ON pin_photos(pin_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pin_photos_created_at ON pin_photos(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_comments_pin_id ON comments(pin_id);
+CREATE INDEX IF NOT EXISTS idx_comments_author_id ON comments(author_id);
 CREATE INDEX IF NOT EXISTS idx_markups_sheet_id ON markups(sheet_id);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_project_id ON audit_logs(project_id);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_pin_id ON audit_logs(pin_id);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_documents_project_id ON documents(project_id);
 """
 
@@ -636,6 +654,14 @@ def _run_migrations(conn):
             "ALTER TABLE public.markups ALTER COLUMN sync_sequence DROP NOT NULL",
             "ALTER TABLE public.markups DROP CONSTRAINT IF EXISTS ck_markups_ck_markups_tool_type",
             "ALTER TABLE public.markups DROP CONSTRAINT IF EXISTS fk_markups_layer_id_markup_layers",
+            "CREATE INDEX IF NOT EXISTS idx_project_members_user_id ON project_members(user_id)",
+            "CREATE INDEX IF NOT EXISTS idx_audit_logs_pin_id ON audit_logs(pin_id)",
+            "CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_pins_status ON pins(status)",
+            "CREATE INDEX IF NOT EXISTS idx_pins_assigned_user ON pins(assigned_to_user_id)",
+            "CREATE INDEX IF NOT EXISTS idx_comments_author_id ON comments(author_id)",
+            "CREATE INDEX IF NOT EXISTS idx_pin_photos_pin_created ON pin_photos(pin_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_pin_photos_created_at ON pin_photos(created_at DESC)",
         ]
         for stmt in pg_migrations:
             try:
@@ -644,45 +670,55 @@ def _run_migrations(conn):
                 print(f"⚠️  Migration warning on [{stmt}]: {err}")
 
 
+_db_initialized = False
+
+
 def init_db():
-    """Create tables if they don't exist, then seed demo data if empty."""
-    global engine, SessionLocal
+    """Create tables if they don't exist and apply incremental schema/index migrations."""
+    global engine, SessionLocal, _db_initialized
+    if _db_initialized:
+        return
     try:
         with engine.connect() as conn:
             if settings.use_postgres:
                 conn = conn.execution_options(isolation_level="AUTOCOMMIT")
-                # Quick check: if the users table already exists, schema is already created
-                has_users = conn.execute(text(
-                    "SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'users' LIMIT 1"
-                )).scalar()
+                # Fast single-query check: if latest migration marker exists, skip startup DDL roundtrips
+                try:
+                    migrated = conn.execute(
+                        text("SELECT 1 FROM _schema_migrations WHERE version = 'v6_photo_indexes' LIMIT 1")
+                    ).scalar()
+                except Exception:
+                    migrated = None
 
-                if not has_users:
-                    ddl = _pg_schema_sql()
-                    if ddl:
-                        for statement in ddl.split(";"):
-                            stmt = statement.strip()
-                            if stmt:
-                                try:
-                                    conn.execute(text(stmt))
-                                except Exception:
-                                    pass
-
-                # Track migrations with _schema_migrations so we don't repeat 50+ WAN roundtrips on every startup
-                conn.execute(text(
-                    "CREATE TABLE IF NOT EXISTS _schema_migrations (version VARCHAR(64) PRIMARY KEY, applied_at TIMESTAMPTZ DEFAULT NOW())"
-                ))
-                migrated = conn.execute(text("SELECT 1 FROM _schema_migrations WHERE version = 'v4_photo_thumbnails' LIMIT 1")).scalar()
                 if not migrated:
+                    has_users = conn.execute(text(
+                        "SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'users' LIMIT 1"
+                    )).scalar()
+
+                    if not has_users:
+                        ddl = _pg_schema_sql()
+                        if ddl:
+                            for statement in ddl.split(";"):
+                                stmt = statement.strip()
+                                if stmt:
+                                    try:
+                                        conn.execute(text(stmt))
+                                    except Exception:
+                                        pass
+
+                    conn.execute(text(
+                        "CREATE TABLE IF NOT EXISTS _schema_migrations (version VARCHAR(64) PRIMARY KEY, applied_at TIMESTAMPTZ DEFAULT NOW())"
+                    ))
                     _run_migrations(conn)
-                    conn.execute(text("INSERT INTO _schema_migrations (version) VALUES ('v4_photo_thumbnails') ON CONFLICT DO NOTHING"))
-                conn.execute(text("""
-                    CREATE TABLE IF NOT EXISTS role_permissions (
-                        role TEXT PRIMARY KEY,
-                        permissions_json TEXT NOT NULL,
-                        updated_by TEXT,
-                        updated_at TIMESTAMPTZ DEFAULT NOW()
-                    )
-                """))
+                    conn.execute(text("""
+                        CREATE TABLE IF NOT EXISTS role_permissions (
+                            role TEXT PRIMARY KEY,
+                            permissions_json TEXT NOT NULL,
+                            updated_by TEXT,
+                            updated_at TIMESTAMPTZ DEFAULT NOW()
+                        )
+                    """))
+                    conn.execute(text("INSERT INTO _schema_migrations (version) VALUES ('v6_photo_indexes') ON CONFLICT DO NOTHING"))
             else:
                 has_users = conn.execute(text(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users' LIMIT 1"
@@ -725,6 +761,20 @@ def init_db():
                             conn.execute(text("ALTER TABLE pin_photos ADD COLUMN thumbnail_url TEXT"))
                     except Exception:
                         pass
+                    for idx_sql in [
+                        "CREATE INDEX IF NOT EXISTS idx_project_members_user_id ON project_members(user_id)",
+                        "CREATE INDEX IF NOT EXISTS idx_audit_logs_pin_id ON audit_logs(pin_id)",
+                        "CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC)",
+                        "CREATE INDEX IF NOT EXISTS idx_pins_status ON pins(status)",
+                        "CREATE INDEX IF NOT EXISTS idx_pins_assigned_user ON pins(assigned_to_user_id)",
+                        "CREATE INDEX IF NOT EXISTS idx_comments_author_id ON comments(author_id)",
+                        "CREATE INDEX IF NOT EXISTS idx_pin_photos_pin_created ON pin_photos(pin_id, created_at DESC)",
+                        "CREATE INDEX IF NOT EXISTS idx_pin_photos_created_at ON pin_photos(created_at DESC)",
+                    ]:
+                        try:
+                            conn.execute(text(idx_sql))
+                        except Exception:
+                            pass
                     conn.execute(text("""
                         CREATE TABLE IF NOT EXISTS role_permissions (
                             role TEXT PRIMARY KEY,
@@ -751,6 +801,7 @@ def init_db():
                 conn.commit()
         else:
             raise
+    _db_initialized = True
 
 
 # ---------------------------------------------------------------------------

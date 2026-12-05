@@ -184,9 +184,9 @@ export default function TeamPage({ currentUser, projects = [] }) {
     setIsModalOpen(true);
   };
 
-  // Load team members from database
-  const refreshTeam = async () => {
-    setLoadingTeam(true);
+  // Load team members from database (stale-while-revalidate when cached)
+  const refreshTeam = async ({ silent = false } = {}) => {
+    if (!silent && !_cachedTeamData) setLoadingTeam(true);
     try {
       const data = await api.getTeam();
       if (Array.isArray(data)) {
@@ -267,8 +267,8 @@ export default function TeamPage({ currentUser, projects = [] }) {
         };
       });
 
-      // Refresh team state from DB in background
-      refreshTeam();
+      // Refresh team state silently in background
+      refreshTeam({ silent: true });
 
       // Display credential handoff dialog with link
       if (inviteUrl) {

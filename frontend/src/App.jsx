@@ -27,6 +27,7 @@ const QuickSearchModal      = lazy(() => import('./components/QuickSearchModal')
 const NewPunchModal         = lazy(() => import('./components/NewPunchModal'));
 const BlueprintUploadModal  = lazy(() => import('./components/BlueprintUploadModal'));
 const ExportModal           = lazy(() => import('./components/ExportModal'));
+const PhotoZoomLightbox     = lazy(() => import('./components/PhotoZoomLightbox'));
 
 // ── Lightweight full-screen loader shown while any chunk is downloading ─────
 function PageLoader() {
@@ -112,10 +113,21 @@ export default function App() {
   // -------------------------------------------------------------
   // AUTH STATE & INITIALIZATION
   // -------------------------------------------------------------
+  const hasCachedSessionToken = () => {
+    try {
+      const savedUser = localStorage.getItem('punchlist_user');
+      const savedToken = localStorage.getItem('punchlist_auth_token');
+      return Boolean(savedUser && savedToken);
+    } catch (_) {
+      return false;
+    }
+  };
+
   const [authInitializing, setAuthInitializing] = useState(() => {
     try {
       const p = new URLSearchParams(window.location.search);
       if (p.get('auth') === 'true') return false;
+      if (hasCachedSessionToken()) return false;
     } catch (_) {}
     return true;
   });
@@ -123,6 +135,7 @@ export default function App() {
     try {
       const p = new URLSearchParams(window.location.search);
       if (p.get('auth') === 'true') return true;
+      if (hasCachedSessionToken()) return true;
     } catch (_) {}
     return false;
   });
@@ -271,6 +284,7 @@ export default function App() {
   });
   const [blueprintModalMode, setBlueprintModalMode] = useState('new'); // 'new' | 'version'
   const [blueprintTargetSheet, setBlueprintTargetSheet] = useState(null);
+  const [blueprintLightboxPhoto, setBlueprintLightboxPhoto] = useState(null);
 
   const handleOpenUploadBlueprint = (mode = 'new', target = null) => {
     setBlueprintModalMode(mode);
@@ -291,13 +305,14 @@ export default function App() {
     }
   });
 
-  // Fetch persisted logs from Supabase database when authenticated (never in demo mode)
+  // Fetch persisted logs scoped cleanly to active project (never blocking dashboard paint)
   useEffect(() => {
     if (!isAuthenticated || currentUser?.isDemo) return;
     let active = true;
     async function loadAuditLogs() {
       try {
-        const dbLogs = await api.getAuditLogs();
+        const params = activeProject?.id ? { project_id: activeProject.id, limit: '50' } : { limit: '50' };
+        const dbLogs = await api.getAuditLogs(params);
         if (active && Array.isArray(dbLogs)) {
           setAuditLogs(dbLogs);
         }
@@ -307,7 +322,7 @@ export default function App() {
     }
     loadAuditLogs();
     return () => { active = false; };
-  }, [isAuthenticated, currentUser?.isDemo]);
+  }, [isAuthenticated, currentUser?.isDemo, activeProject?.id]);
 
   // -----------------------------------------------------------------
   // Fetch projects from the database on first mount.
@@ -343,16 +358,36 @@ export default function App() {
   }, [isAuthenticated, currentUser?.isDemo]);
 
   // -----------------------------------------------------------------
-  // Fetch sheets and punch pins for the active project in parallel.
+  // Hydrate cached projects & punch items immediately from IndexedDB,
+  // then fetch lightweight summary punch items + sheets + docs in parallel.
   // -----------------------------------------------------------------
   useEffect(() => {
     if (!isAuthenticated || currentUser?.isDemo || !activeProject?.id) return;
     let active = true;
     async function loadProjectWorkspace() {
       const pId = activeProject.id;
+
+      // Instant optimistic hydration from IndexedDB while network fetches run
+      Promise.all([
+        api.getCachedSheets ? api.getCachedSheets(pId) : Promise.resolve([]),
+        api.getCachedProjectPins ? api.getCachedProjectPins(pId) : Promise.resolve([]),
+      ]).then(([cachedSheets, cachedPins]) => {
+        if (!active) return;
+        if (Array.isArray(cachedSheets) && cachedSheets.length > 0) {
+          setSheets(prev => (prev.length === 0 ? cachedSheets : prev));
+        }
+        if (Array.isArray(cachedPins) && cachedPins.length > 0) {
+          const normCached = cachedPins.map(normalizePin);
+          setPunchItems(prev => {
+            if (prev === INITIAL_PUNCH_ITEMS || prev.length === 0) return normCached;
+            return prev;
+          });
+        }
+      }).catch(() => {});
+
       const [sheetsRes, pinsRes, docsRes] = await Promise.allSettled([
         api.getSheets(pId),
-        api.getAllProjectPins(pId),
+        api.getAllProjectPins(pId, { include_details: 'false' }),
         api.getDocuments({ project_id: pId }),
       ]);
       if (!active) return;
@@ -407,9 +442,52 @@ export default function App() {
       } else {
         setProjectDocuments([]);
       }
+
+      // Non-blocking background photo warmup: hydrate IndexedDB / single-JOIN photo metadata
+      // into both project photo cache and punchItems without delaying Dashboard first paint.
+      const mergePhotoRowsIntoPins = (photoRows) => {
+        if (!active || !Array.isArray(photoRows) || photoRows.length === 0) return;
+        const byPin = new Map();
+        for (const ph of photoRows) {
+          if (!ph?.pin_id) continue;
+          const list = byPin.get(ph.pin_id) || [];
+          list.push(ph);
+          byPin.set(ph.pin_id, list);
+        }
+        if (byPin.size === 0) return;
+        setPunchItems((prev) =>
+          prev.map((pin) => {
+            const matched = byPin.get(pin.id);
+            if (!matched) return pin;
+            if (Array.isArray(pin.photos) && pin.photos.length >= matched.length) return pin;
+            return { ...pin, photos: matched };
+          })
+        );
+      };
+
+      if (api.getCachedProjectPhotos) {
+        api.getCachedProjectPhotos(pId).then(mergePhotoRowsIntoPins).catch(() => {});
+      }
+      const warmupTimer = setTimeout(() => {
+        if (!active || typeof api.getProjectPhotos !== 'function') return;
+        api.getProjectPhotos(pId).then(mergePhotoRowsIntoPins).catch(() => {});
+      }, 120);
+      return () => {
+        active = false;
+        clearTimeout(warmupTimer);
+      };
     }
-    loadProjectWorkspace();
-    return () => { active = false; };
+    let cleanupWarmup = null;
+    loadProjectWorkspace().then((fn) => {
+      if (typeof fn === 'function') {
+        if (active) cleanupWarmup = fn;
+        else fn();
+      }
+    });
+    return () => {
+      active = false;
+      if (cleanupWarmup) cleanupWarmup();
+    };
   }, [isAuthenticated, activeProject?.id]);
 
 
@@ -767,6 +845,10 @@ export default function App() {
               await supabase.auth.signOut().catch(() => {});
               localStorage.removeItem('punchlist_user');
               localStorage.removeItem('punchlist_auth_token');
+              if (isMounted) {
+                setIsAuthenticated(false);
+                setCurrentUser(DEMO_USER);
+              }
               if (isMounted) setAuthInitializing(false);
               return;
             }
@@ -801,6 +883,10 @@ export default function App() {
             } else {
               localStorage.removeItem('punchlist_user');
               localStorage.removeItem('punchlist_auth_token');
+              if (isMounted) {
+                setIsAuthenticated(false);
+                setCurrentUser(DEMO_USER);
+              }
             }
           }
         } else if (localUserStr) {
@@ -861,9 +947,22 @@ export default function App() {
     return () => subscription.unsubscribe();
   }, [_handleLoginUser]);
 
-  // Preload tab chunks in background when authenticated so clicking tabs is instantaneous
+  // Preload tab chunks & storage preconnect in background when authenticated
   useEffect(() => {
     if (!isAuthenticated) return;
+    try {
+      const supaUrl = import.meta.env.VITE_SUPABASE_URL;
+      if (supaUrl && typeof document !== 'undefined') {
+        const origin = new URL(supaUrl).origin;
+        if (!document.head.querySelector(`link[rel="preconnect"][href="${origin}"]`)) {
+          const link = document.createElement('link');
+          link.rel = 'preconnect';
+          link.href = origin;
+          link.crossOrigin = 'anonymous';
+          document.head.appendChild(link);
+        }
+      }
+    } catch (_) {}
     const timer = setTimeout(() => {
       import('./components/DocumentsPage');
       import('./components/PhotosPage');
@@ -1499,7 +1598,9 @@ export default function App() {
               onAddComment={handleAddComment}
               onUploadPinPhoto={handleUploadPinPhoto}
               onOpenPhotoLightbox={(photoMeta) => {
-                setActiveModule('photos');
+                if (photoMeta?.url) {
+                  setBlueprintLightboxPhoto(photoMeta);
+                }
               }}
               onCreatePinAtCoords={canDropPins ? handleCreatePinAtCoords : undefined}
               onOpenUploadModal={canManageBlueprints ? (mode, target) => handleOpenUploadBlueprint(mode, target) : undefined}
@@ -1674,6 +1775,20 @@ export default function App() {
               selectedBuildingId={selectedBuildingId}
               selectedFloorId={selectedFloorId}
               onClose={() => setIsExportModalOpen(false)}
+            />
+          </Suspense>
+        )}
+
+        {/* Inline Lightbox for Pin Drawer Inspection Photos */}
+        {blueprintLightboxPhoto && (
+          <Suspense fallback={null}>
+            <PhotoZoomLightbox
+              imageUrl={blueprintLightboxPhoto.url}
+              title={blueprintLightboxPhoto.title || 'Inspection Photo'}
+              caption={[blueprintLightboxPhoto.punchId, blueprintLightboxPhoto.trade, blueprintLightboxPhoto.gridLocation ? `Grid ${blueprintLightboxPhoto.gridLocation}` : ''].filter(Boolean).join(' · ')}
+              uploadedBy={blueprintLightboxPhoto.capturedBy || ''}
+              createdAt={blueprintLightboxPhoto.date || ''}
+              onClose={() => setBlueprintLightboxPhoto(null)}
             />
           </Suspense>
         )}

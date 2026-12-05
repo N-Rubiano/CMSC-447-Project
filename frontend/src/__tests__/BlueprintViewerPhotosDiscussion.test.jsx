@@ -4,43 +4,11 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import BlueprintViewer from '../components/BlueprintViewer';
 import PhotosPage from '../components/PhotosPage';
 import { normalizePin } from '../utils/pinNormalize';
+import { api } from '../services/api';
 
 describe('Progress Photos, Discussions & API Auth', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-  });
-
-  it('api.uploadPhoto awaits async getToken() and attaches a valid Bearer token string', async () => {
-    vi.resetModules();
-    vi.doMock('../services/supabase', () => ({
-      supabase: {
-        auth: {
-          getSession: vi.fn().mockResolvedValue({
-            data: { session: { access_token: 'real-supabase-jwt-token' } },
-          }),
-        },
-      },
-      signInWithPassword: vi.fn(),
-      signOut: vi.fn(),
-      isSupabaseConfigured: true,
-    }));
-
-    const fetchSpy = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ id: 'pht-1', url: 'https://cdn.local/p.jpg' }),
-    });
-    vi.stubGlobal('fetch', fetchSpy);
-
-    const { api } = await import('../services/api');
-    const fd = new FormData();
-    fd.append('photo', new File(['img'], 'test.jpg', { type: 'image/jpeg' }));
-
-    const res = await api.uploadPhoto('pin-1', fd);
-    expect(res.id).toBe('pht-1');
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const [, opts] = fetchSpy.mock.calls[0];
-    expect(opts.headers.Authorization).toBe('Bearer real-supabase-jwt-token');
-    expect(opts.headers.Authorization).not.toContain('Promise');
   });
 
   it('BlueprintViewer renders DB photos, discussion comments, and audit history cleanly and preserves failed comment drafts', async () => {
@@ -128,7 +96,6 @@ describe('Progress Photos, Discussions & API Auth', () => {
   });
 
   it('PhotosPage displays persisted pin photos and handles fallback if an image errors', async () => {
-    const { api } = await import('../services/api');
     vi.spyOn(api, 'getProjectPhotos').mockResolvedValue([]);
     const pin = {
       id: 'pin-201',
@@ -169,7 +136,6 @@ describe('Progress Photos, Discussions & API Auth', () => {
   });
 
   it('PhotosPage renders dense gallery tiles for 16+ photos and opens lightbox cleanly', async () => {
-    const { api } = await import('../services/api');
     vi.spyOn(api, 'getProjectPhotos').mockResolvedValue([]);
     const pins = Array.from({ length: 16 }, (_, idx) => ({
       id: `pin-bulk-${idx + 1}`,
@@ -211,5 +177,77 @@ describe('Progress Photos, Discussions & API Auth', () => {
     expect(dialog).toBeInTheDocument();
     expect(dialog.querySelector('img').getAttribute('src')).toBe('https://example.com/photo-1-full.webp');
     expect(screen.getByRole('button', { name: /Open Punch Item on Blueprint/i })).toBeInTheDocument();
+  });
+
+  it('PhotosPage does not re-fetch getProjectPhotos when punchItems updates for the same project', async () => {
+    const photosSpy = vi.spyOn(api, 'getProjectPhotos').mockResolvedValue([
+      {
+        id: 'pht-srv-1',
+        pin_id: 'pin-1',
+        url: 'https://example.com/srv-1.webp',
+        thumbnail_url: 'https://example.com/srv-1-thumb.webp',
+        caption: 'Server photo 1',
+        type: 'progress',
+        created_at: '2026-12-04T12:00:00Z',
+      },
+    ]);
+
+    const { rerender } = render(
+      <PhotosPage
+        project={{ id: 'proj-stable', name: 'UMBC Campus', code: 'UMBC' }}
+        sheets={[{ id: 'sht-1', sheet_number: 'A-101' }]}
+        punchItems={[{ id: 'pin-1', sheet_id: 'sht-1', title: 'Initial Title', status: 'open' }]}
+        onSelectPunchById={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('All (1)')).toBeInTheDocument();
+    });
+    expect(photosSpy).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <PhotosPage
+        project={{ id: 'proj-stable', name: 'UMBC Campus', code: 'UMBC' }}
+        sheets={[{ id: 'sht-1', sheet_number: 'A-101' }]}
+        punchItems={[{ id: 'pin-1', sheet_id: 'sht-1', title: 'Updated Status Title', status: 'resolved' }]}
+        onSelectPunchById={vi.fn()}
+      />
+    );
+
+    expect(photosSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('api.uploadPhoto awaits async getToken() and attaches a valid Bearer token string', async () => {
+    vi.resetModules();
+    vi.doMock('../services/supabase', () => ({
+      supabase: {
+        auth: {
+          getSession: vi.fn().mockResolvedValue({
+            data: { session: { access_token: 'real-supabase-jwt-token' } },
+          }),
+        },
+      },
+      signInWithPassword: vi.fn(),
+      signOut: vi.fn(),
+      isSupabaseConfigured: true,
+    }));
+
+    const fetchSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: 'pht-1', url: 'https://cdn.local/p.jpg' }),
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const { api: freshApi } = await import('../services/api');
+    const fd = new FormData();
+    fd.append('photo', new File(['img'], 'test.jpg', { type: 'image/jpeg' }));
+
+    const res = await freshApi.uploadPhoto('pin-1', fd);
+    expect(res.id).toBe('pht-1');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [, opts] = fetchSpy.mock.calls[0];
+    expect(opts.headers.Authorization).toBe('Bearer real-supabase-jwt-token');
+    expect(opts.headers.Authorization).not.toContain('Promise');
   });
 });

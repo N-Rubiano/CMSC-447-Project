@@ -22,9 +22,10 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 
-from ..auth import get_current_user
+from ..auth import get_current_user, sanitize_avatar_url
 from ..database import execute_query, execute_one, execute_write, add_audit_log, get_audit_logs, settings
 from ..permissions import can_user_access_project, can_user_access_pin, has_permission, validate_status_transition
+from ..services.cache import cache
 from ..services.image_processor import process_field_photo
 from ..services.storage import (
     delete_from_supabase_storage,
@@ -66,16 +67,49 @@ def _normalize_photo_row(ph: dict) -> dict:
     return item
 
 
+def invalidate_project_photos_cache(project_id: Optional[str]) -> None:
+    """Clear short-lived cached photo feed entries when a project's photos/pins change."""
+    if project_id:
+        cache.delete(f"project_photos:{project_id}")
+    else:
+        cache.flush_pattern("project_photos:*")
+
+
+def _load_user_and_company_maps() -> tuple[dict, dict]:
+    """Load id-indexed user and company lookup maps (15s TTL outside tests, safe avatars)."""
+    import os
+
+    testing = os.getenv("TESTING", "").lower() in ("1", "true", "yes")
+    user_map = None if testing else cache.get("lookup:users")
+    if not isinstance(user_map, dict):
+        users = execute_query("SELECT id, name, role, avatar_url, company FROM users")
+        user_map = {}
+        for u in users:
+            uid = u.get("id")
+            if not uid:
+                continue
+            row = dict(u)
+            row["avatar_url"] = sanitize_avatar_url(uid, row.get("avatar_url"))
+            user_map[str(uid)] = row
+        if not testing:
+            cache.set("lookup:users", user_map, ttl=15)
+
+    comp_map = None if testing else cache.get("lookup:companies")
+    if not isinstance(comp_map, dict):
+        companies = execute_query("SELECT id, name FROM companies")
+        comp_map = {str(c["id"]): c.get("name") for c in companies if c.get("id")}
+        if not testing:
+            cache.set("lookup:companies", comp_map, ttl=15)
+
+    return user_map, comp_map
+
+
 def _enrich_pins_list(pins: list, include_details: bool = False) -> list:
     """Resolve user/company names and optionally attach photos, comments, and audit history onto pin dicts."""
     if not pins:
         return pins
 
-    users = execute_query("SELECT id, name, role, avatar_url, company FROM users")
-    user_map = {str(u["id"]): u for u in users if u.get("id")}
-
-    companies = execute_query("SELECT id, name FROM companies")
-    comp_map = {str(c["id"]): c.get("name") for c in companies if c.get("id")}
+    user_map, comp_map = _load_user_and_company_maps()
 
     photos_by_pin: dict[str, list] = {}
     comments_by_pin: dict[str, list] = {}
@@ -309,6 +343,7 @@ def get_pins_by_project(
     discipline: Optional[str] = Query(None),
     priority: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    include_details: bool = Query(True),
     current_user: dict = Depends(get_current_user),
 ):
     if not can_user_access_project(current_user, project_id):
@@ -316,7 +351,8 @@ def get_pins_by_project(
     pins = execute_query("SELECT * FROM pins WHERE project_id=:pid ORDER BY item_number ASC", {"pid": project_id})
     if current_user.get("role") != "admin":
         pins = [p for p in pins if can_user_access_pin(current_user, p)]
-    pins = _enrich_pins_list(pins, include_details=True)
+    want_details = include_details if isinstance(include_details, bool) else True
+    pins = _enrich_pins_list(pins, include_details=want_details)
     if status:
         pins = [p for p in pins if p.get("status") == status]
     if discipline:
@@ -479,6 +515,8 @@ async def create_pin(body: dict, current_user: dict = Depends(get_current_user))
         )
 
     created = _enrich_pins_list([execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})])[0]
+    if photos:
+        invalidate_project_photos_cache(project_id)
     await sio.emit("pin:created", created, room=f"project:{project_id}")
     return created
 
@@ -515,6 +553,7 @@ async def update_pin_status(pin_id: str, body: dict, current_user: dict = Depend
                   details=comment_text or f"Status updated to {body['status']}")
 
     updated = _enrich_pins_list([execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})])[0]
+    invalidate_project_photos_cache(pin.get("project_id"))
     await sio.emit("pin:updated", updated, room=f"project:{pin['project_id']}")
     return updated
 
@@ -588,6 +627,7 @@ async def update_pin(pin_id: str, body: dict, current_user: dict = Depends(get_c
                   {**{k: body[k] for k in allowed if k in body}, "now": now, "pin_id": pin_id})
 
     updated = _enrich_pins_list([execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})])[0]
+    invalidate_project_photos_cache(pin.get("project_id"))
     await sio.emit("pin:updated", updated, room=f"project:{pin['project_id']}")
     return updated
 
@@ -685,6 +725,7 @@ async def assign_pin(pin_id: str, body: dict, current_user: dict = Depends(get_c
         details=f"Punch item #{pin.get('item_number') or pin_id} assigned to {assignee_summary}",
     )
     updated = _enrich_pins_list([execute_one("SELECT * FROM pins WHERE id=:id", {"id": pin_id})])[0]
+    invalidate_project_photos_cache(pin.get("project_id"))
     await sio.emit("pin:updated", updated, room=f"project:{pin['project_id']}")
     return updated
 
@@ -702,6 +743,7 @@ async def delete_pin(pin_id: str, current_user: dict = Depends(get_current_user)
         raise HTTPException(403, "Forbidden: Your role does not have permission to delete punch items.")
     existing_photos = execute_query("SELECT url, thumbnail_url FROM pin_photos WHERE pin_id=:id", {"id": pin_id})
     execute_write("DELETE FROM pins WHERE id=:id", {"id": pin_id})
+    invalidate_project_photos_cache(pin.get("project_id"))
     for ph in existing_photos:
         delete_from_supabase_storage(ph.get("url"), default_bucket="pin-photos")
         if ph.get("thumbnail_url") and ph.get("thumbnail_url") != ph.get("url"):
@@ -783,6 +825,7 @@ async def add_photo(
                   user_role=current_user.get("role"), user_company=current_user.get("company"),
                   new_value=type, details=caption or f"Photo attached: {type}")
 
+    invalidate_project_photos_cache(pin.get("project_id"))
     ph = _normalize_photo_row(execute_one("SELECT * FROM pin_photos WHERE id=:id", {"id": photo_id}))
     await sio.emit("photo:added", {"pinId": pin_id, "photo": ph}, room=f"project:{pin['project_id']}")
     return ph
@@ -818,6 +861,7 @@ async def add_comment(pin_id: str, body: dict, current_user: dict = Depends(get_
                   user_role=current_user.get("role"), user_company=current_user.get("company"),
                   details=text.strip()[:60])
 
+    invalidate_project_photos_cache(pin.get("project_id"))
     comment = execute_one(
         """SELECT c.*, u.name as author_name, u.role as author_role, u.avatar_url as author_avatar, u.company as author_company
            FROM comments c LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(c.author_id AS TEXT) WHERE c.id=:id""",
@@ -883,43 +927,94 @@ def project_comments(project_id: str, current_user: dict = Depends(get_current_u
 # ---------------------------------------------------------------------------
 
 @router.get("/api/projects/{project_id}/photos")
-def project_photos(project_id: str, current_user: dict = Depends(get_current_user)):
+def project_photos(
+    project_id: str,
+    limit: Optional[int] = Query(None, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    current_user: dict = Depends(get_current_user),
+):
     if not can_user_access_project(current_user, project_id):
         raise HTTPException(403, "Forbidden")
 
-    pins = execute_query("SELECT * FROM pins WHERE project_id=:pid", {"pid": project_id})
-    pin_ids = {p["id"] for p in pins}
-    pin_map = {p["id"]: p for p in pins}
-    sheets = execute_query("SELECT * FROM sheets WHERE project_id=:pid", {"pid": project_id})
-    sheet_map = {s["id"]: s for s in sheets}
-    comments_all = execute_query("SELECT * FROM comments WHERE pin_id IN (SELECT id FROM pins WHERE project_id=:pid)", {"pid": project_id})
-    comments_map: dict = {}
-    for c in comments_all:
-        comments_map.setdefault(c["pin_id"], []).append(c)
+    import os
 
-    photos = execute_query(
-        "SELECT * FROM pin_photos WHERE pin_id IN (SELECT id FROM pins WHERE project_id=:pid) ORDER BY created_at DESC",
-        {"pid": project_id},
-    )
+    testing = os.getenv("TESTING", "").lower() in ("1", "true", "yes")
+    resolved_limit = limit if (isinstance(limit, int) and not isinstance(limit, bool)) else None
+    resolved_offset = offset if (isinstance(offset, int) and not isinstance(offset, bool)) else 0
+    use_cache = not testing and resolved_limit is None and resolved_offset == 0
+    cache_key = f"project_photos:{project_id}"
+    if use_cache:
+        cached = cache.get(cache_key)
+        if isinstance(cached, list):
+            return cached
+
+    sql = """
+        SELECT
+            ph.id,
+            ph.pin_id,
+            ph.url,
+            ph.thumbnail_url,
+            ph.type,
+            ph.caption,
+            ph.uploaded_by,
+            ph.created_at,
+            p.title AS pin_title,
+            p.item_number AS pin_item_number,
+            p.status AS pin_status,
+            p.description AS pin_description,
+            p.room_location AS pin_room_location,
+            p.sheet_id AS sheet_id,
+            s.sheet_number AS sheet_number,
+            s.name AS sheet_name,
+            (
+                SELECT c.body
+                FROM comments c
+                WHERE c.pin_id = ph.pin_id
+                ORDER BY c.created_at DESC
+                LIMIT 1
+            ) AS latest_comment
+        FROM pin_photos ph
+        INNER JOIN pins p ON p.id = ph.pin_id
+        LEFT JOIN sheets s ON s.id = p.sheet_id
+        WHERE p.project_id = :pid
+        ORDER BY ph.created_at DESC
+    """
+    params: dict = {"pid": project_id}
+    if resolved_limit is not None:
+        sql += " LIMIT :limit OFFSET :offset"
+        params["limit"] = resolved_limit
+        params["offset"] = resolved_offset
+    elif resolved_offset > 0:
+        sql += " LIMIT -1 OFFSET :offset" if not settings.use_postgres else " OFFSET :offset"
+        params["offset"] = resolved_offset
+
+    rows = execute_query(sql, params)
     result = []
-    for ph in photos:
-        if ph["pin_id"] not in pin_ids:
-            continue
-        pin = pin_map.get(ph["pin_id"], {})
-        sheet = sheet_map.get(pin.get("sheet_id", ""), {})
-        pin_comments = sorted(comments_map.get(ph["pin_id"], []), key=lambda c: c.get("created_at", ""), reverse=True)
-        latest = pin_comments[0] if pin_comments else None
+    for ph in rows:
+        latest_comment = ph.get("latest_comment")
+        caption = ph.get("caption") or latest_comment or ph.get("pin_title")
+        comment_body = latest_comment or ph.get("caption") or ph.get("pin_description") or ""
         result.append({
-            "id": ph["id"], "url": ph["url"],
+            "id": ph["id"],
+            "url": ph["url"],
             "thumbnail_url": ph.get("thumbnail_url") or ph["url"],
-            "caption": ph.get("caption") or (latest["body"] if latest else pin.get("title")),
-            "comment_body": (latest["body"] if latest else ph.get("caption") or pin.get("description") or ""),
+            "caption": caption,
+            "comment_body": comment_body,
             "uploaded_by": ph.get("uploaded_by") or "Field Inspector",
-            "created_at": ph["created_at"], "type": ph.get("type", "issue"),
-            "pin_id": ph["pin_id"], "pin_title": pin.get("title"), "pin_item_number": pin.get("item_number"),
-            "pin_status": pin.get("status"), "location": pin.get("room_location") or sheet.get("name") or "Site Location",
-            "sheet_id": pin.get("sheet_id"), "sheet_number": sheet.get("sheet_number"), "sheet_name": sheet.get("name"),
+            "created_at": ph["created_at"],
+            "type": ph.get("type") or "issue",
+            "pin_id": ph["pin_id"],
+            "pin_title": ph.get("pin_title"),
+            "pin_item_number": ph.get("pin_item_number"),
+            "pin_status": ph.get("pin_status"),
+            "location": ph.get("pin_room_location") or ph.get("sheet_name") or "Site Location",
+            "sheet_id": ph.get("sheet_id"),
+            "sheet_number": ph.get("sheet_number"),
+            "sheet_name": ph.get("sheet_name"),
         })
+
+    if use_cache:
+        cache.set(cache_key, result, ttl=30)
     return result
 
 

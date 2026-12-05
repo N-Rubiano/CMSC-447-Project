@@ -100,14 +100,23 @@ export default function BlueprintViewer({
     setPdfLoadFailed(false);
   }, [activeSheet?.id, activeSheet?.image_url, pdfUrl]);
 
+  const [isHydratingPin, setIsHydratingPin] = useState(false);
+
   useEffect(() => {
+    let active = true;
     setIsReassigning(false);
     setReassignFeedback('');
     setCommentError('');
     setFailedPhotoKeys({});
     if (selectedPinId && onHydratePin) {
-      onHydratePin(selectedPinId);
+      setIsHydratingPin(true);
+      Promise.resolve(onHydratePin(selectedPinId)).finally(() => {
+        if (active) setIsHydratingPin(false);
+      });
+    } else {
+      setIsHydratingPin(false);
     }
+    return () => { active = false; };
   }, [selectedPinId, onHydratePin]);
 
   const canAssignPin = hasCapability(currentUser?.role, 'assignPunches');
@@ -1676,6 +1685,12 @@ export default function BlueprintViewer({
                       return (
                         <div
                           key={photoKey}
+                          onMouseEnter={() => {
+                            if (fullPhotoUrl && typeof Image !== 'undefined') {
+                              const pre = new Image();
+                              pre.src = fullPhotoUrl;
+                            }
+                          }}
                           onClick={() => !isBroken && onOpenPhotoLightbox && onOpenPhotoLightbox({
                             title: photoCap || selectedPin.title,
                             punchId: formatPinId(selectedPin),
@@ -1707,7 +1722,8 @@ export default function BlueprintViewer({
                             <img
                               src={thumbPhotoUrl}
                               alt={photoCap || 'Field progress photo'}
-                              loading="lazy"
+                              loading="eager"
+                              decoding="async"
                               onError={() => setFailedPhotoKeys((prev) => ({ ...prev, [photoKey]: true }))}
                               style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                             />
@@ -1729,6 +1745,10 @@ export default function BlueprintViewer({
                         </div>
                       );
                     })}
+                  </div>
+                ) : (isHydratingPin && !Array.isArray(selectedPin.photos)) ? (
+                  <div style={{ padding: '16px 14px', borderRadius: 8, border: '1px solid var(--border)', backgroundColor: 'var(--surface-muted)', fontSize: 12, color: 'var(--text-muted)', textAlign: 'center' }}>
+                    Loading inspection photos…
                   </div>
                 ) : (
                   <button

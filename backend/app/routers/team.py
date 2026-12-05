@@ -18,8 +18,9 @@ from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr
 
-from ..auth import get_current_user, hash_password
+from ..auth import get_current_user, hash_password, sanitize_avatar_url, invalidate_team_and_lookup_caches
 from ..database import execute_query, execute_one, execute_write, add_audit_log, settings
+from ..services.cache import cache
 from ..sio import sio
 
 router = APIRouter(tags=["team"])
@@ -92,7 +93,14 @@ class RejectPayload(BaseModel):
 
 @router.get("/api/team")
 def get_team_members(current_user: dict = Depends(get_current_user)):
-    """Fetch all team members with their account lifecycle status and project assignments."""
+    """Fetch all team members with safe lightweight avatars, status, and project assignments."""
+    import os
+
+    if os.getenv("TESTING", "").lower() not in ("1", "true", "yes"):
+        cached_team = cache.get("team:members")
+        if isinstance(cached_team, list):
+            return cached_team
+
     users = execute_query(
         """SELECT id, name, email, role, company, company_id, phone, avatar_url,
                   presence, presence_text, status, trade, invited_by,
@@ -103,10 +111,7 @@ def get_team_members(current_user: dict = Depends(get_current_user)):
            ORDER BY created_at ASC"""
     )
 
-    # Fetch project memberships for all users
-    memberships = execute_query(
-        "SELECT user_id, project_id FROM project_members"
-    )
+    memberships = execute_query("SELECT user_id, project_id FROM project_members")
     user_projects = {}
     for m in memberships:
         uid = m.get("user_id")
@@ -114,29 +119,31 @@ def get_team_members(current_user: dict = Depends(get_current_user)):
         if uid and pid:
             user_projects.setdefault(uid, []).append(pid)
 
+    now_utc = datetime.now(timezone.utc)
     mapped_members = []
     for u in users:
         role_val = (u.get("role") or "").lower()
         company_val = u.get("company") or "PunchList Pro"
-
-        # Determine container group — explicit dict, no string-matching heuristics
         container = ROLE_CATEGORY.get(role_val, "sub_contractor")
-
         acc_status = u.get("status") or "active"
 
-        # Check if invitation has expired
         exp_str = u.get("invitation_expires_at")
         is_expired = False
         if exp_str:
             try:
                 exp_dt = datetime.fromisoformat(str(exp_str).replace("Z", "+00:00"))
-                if exp_dt < datetime.now(timezone.utc):
+                if exp_dt < now_utc:
                     is_expired = True
             except Exception:
                 pass
 
+        uid = u.get("id")
+        safe_avatar = sanitize_avatar_url(uid, u.get("avatar_url")) or (
+            f"https://ui-avatars.com/api/?name={u.get('name', 'User').replace(' ', '+')}&background=D97706&color=fff"
+        )
+
         mapped_members.append({
-            "id": u.get("id"),
+            "id": uid,
             "name": u.get("name"),
             "email": u.get("email"),
             "phone": u.get("phone") or "+1 (555) 010-0000",
@@ -145,7 +152,8 @@ def get_team_members(current_user: dict = Depends(get_current_user)):
             "company_id": u.get("company_id"),
             "trade": u.get("trade") or "",
             "teamCategory": container,
-            "avatar": u.get("avatar_url") or f"https://ui-avatars.com/api/?name={u.get('name', 'User').replace(' ', '+')}&background=D97706&color=fff",
+            "avatar": safe_avatar,
+            "avatar_url": safe_avatar,
             "presence": u.get("presence") or "on_site",
             "presenceText": u.get("presence_text") or "Active",
             "status": acc_status,
@@ -158,10 +166,11 @@ def get_team_members(current_user: dict = Depends(get_current_user)):
             "rejected_by": u.get("rejected_by"),
             "rejected_at": u.get("rejected_at"),
             "rejection_reason": u.get("rejection_reason"),
-            "project_ids": user_projects.get(u.get("id"), []),
+            "project_ids": user_projects.get(uid, []),
             "created_at": u.get("created_at")
         })
 
+    cache.set("team:members", mapped_members, ttl=15)
     return mapped_members
 
 
@@ -335,6 +344,7 @@ async def add_team_member(
         "invitation_link": f"/#onboard?token={invitation_token}"
     }
 
+    invalidate_team_and_lookup_caches()
     await sio.emit("team:member_added", new_member)
     return new_member
 
@@ -384,6 +394,7 @@ async def approve_team_member(
 
     updated = {**target, "status": next_status, "approved_by": current_user.get("id"), "approved_at": now_iso}
     updated.pop("password_hash", None)
+    invalidate_team_and_lookup_caches()
     await sio.emit("team:member_updated", updated)
     return {"message": f"Account for {target.get('name')} approved successfully.", "user": updated}
 
@@ -429,6 +440,7 @@ async def reject_team_member(
 
     updated = {**target, "status": "rejected", "rejection_reason": payload.reason}
     updated.pop("password_hash", None)
+    invalidate_team_and_lookup_caches()
     await sio.emit("team:member_updated", updated)
     return {"message": f"Account for {target.get('name')} rejected.", "user": updated}
 
@@ -470,6 +482,7 @@ async def suspend_team_member(
 
     updated = {**target, "status": "suspended"}
     updated.pop("password_hash", None)
+    invalidate_team_and_lookup_caches()
     await sio.emit("team:member_updated", updated)
     return {"message": f"Account for {target.get('name')} suspended.", "user": updated}
 
@@ -510,6 +523,7 @@ async def reactivate_team_member(
 
     updated = {**target, "status": next_status}
     updated.pop("password_hash", None)
+    invalidate_team_and_lookup_caches()
     await sio.emit("team:member_updated", updated)
     return {"message": f"Account for {target.get('name')} reactivated.", "user": updated}
 
@@ -646,6 +660,7 @@ async def update_team_member(
 
     updated = execute_one("SELECT * FROM users WHERE id=:id", {"id": user_id})
     updated.pop("password_hash", None)
+    invalidate_team_and_lookup_caches()
     await sio.emit("team:member_updated", updated)
     return updated
 
@@ -682,5 +697,6 @@ async def remove_team_member(
         details=f"Team member \"{target.get('name')}\" ({target.get('email')}) was removed from system."
     )
 
+    invalidate_team_and_lookup_caches()
     await sio.emit("team:member_removed", {"id": user_id})
     return {"message": f"Team member {target.get('name')} removed successfully", "id": user_id}

@@ -6,9 +6,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional
 
-from ..auth import get_current_user
+from ..auth import get_current_user, invalidate_team_and_lookup_caches
 from ..database import execute_query, execute_one, execute_write, settings
 from ..permissions import has_permission
+from ..services.cache import cache
 from ..sio import sio
 
 router = APIRouter(prefix="/api/companies", tags=["companies"])
@@ -28,7 +29,15 @@ class CompanyCreate(BaseModel):
 
 @router.get("")
 def list_companies(current_user: dict = Depends(get_current_user)):
-    return execute_query("SELECT * FROM companies ORDER BY name ASC")
+    import os
+
+    if os.getenv("TESTING", "").lower() not in ("1", "true", "yes"):
+        cached = cache.get("lookup:companies_list")
+        if isinstance(cached, list):
+            return cached
+    rows = execute_query("SELECT * FROM companies ORDER BY name ASC")
+    cache.set("lookup:companies_list", rows, ttl=20)
+    return rows
 
 
 @router.get("/{company_id}/subcontractors")
@@ -69,6 +78,8 @@ async def create_company(body: CompanyCreate, current_user: dict = Depends(get_c
         )
 
     company = execute_one("SELECT * FROM companies WHERE id=:id", {"id": cid})
+    invalidate_team_and_lookup_caches()
+    cache.delete("lookup:companies_list")
     await sio.emit("company:created", company)
     return company
 

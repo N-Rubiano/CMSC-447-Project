@@ -606,6 +606,9 @@ async def upload_task_attachment(
             delete_from_supabase_storage(final_thumb, default_bucket="pin-photos")
         raise
 
+    from ..services.cache import cache
+
+    cache.delete(f"project_photos:{task['project_id']}")
     att = execute_one("SELECT * FROM pin_photos WHERE id=:id", {"id": att_id})
     await sio.emit("task:attachment", {"taskId": task_id, "attachment": att},
                    room=f"project:{task['project_id']}")

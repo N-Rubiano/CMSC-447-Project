@@ -17,6 +17,14 @@ function getLocalDb() {
       markups: 'id, sheet_id',
       syncQueue: '++id, entity, type, data, timestamp'
     });
+    _localDbInstance.version(2).stores({
+      projects: 'id, name, status',
+      sheets: 'id, project_id, sheet_number',
+      pins: 'id, sheet_id, project_id, status, item_number',
+      markups: 'id, sheet_id',
+      photos: 'id, project_id, pin_id, created_at',
+      syncQueue: '++id, entity, type, data, timestamp'
+    });
   }
   return _localDbInstance;
 }
@@ -29,6 +37,31 @@ export const localDb = new Proxy({}, {
 
 // Socket.io singleton
 const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+
+const SHORT_CACHE_TTL_MS = 30000;
+let _teamCache = null;
+let _teamCacheAt = 0;
+let _teamInflight = null;
+let _companiesCache = null;
+let _companiesCacheAt = 0;
+let _companiesInflight = null;
+const _photosCacheByProject = new Map();
+const _photosInflightByProject = new Map();
+
+function invalidateDirectoryCaches() {
+  _teamCache = null;
+  _teamCacheAt = 0;
+  _companiesCache = null;
+  _companiesCacheAt = 0;
+}
+
+function invalidateProjectPhotosClientCache(projectId = null) {
+  if (projectId) {
+    _photosCacheByProject.delete(projectId);
+  } else {
+    _photosCacheByProject.clear();
+  }
+}
 const SOCKET_ORIGIN = (import.meta.env.VITE_SOCKET_URL || API_ORIGIN || '').replace(/\/$/, '');
 
 let socket = null;
@@ -191,6 +224,8 @@ export const api = {
   },
 
   async logout() {
+    invalidateDirectoryCaches();
+    invalidateProjectPhotosClientCache();
     removeToken();
     try { await supabaseSignOut(); } catch (_) {}
   },
@@ -373,11 +408,55 @@ export const api = {
     }
   },
 
+  async getCachedProjects() {
+    try {
+      return await localDb.projects.toArray();
+    } catch {
+      return [];
+    }
+  },
+
+  async getCachedSheets(projectId) {
+    try {
+      return projectId
+        ? await localDb.sheets.where('project_id').equals(projectId).toArray()
+        : await localDb.sheets.toArray();
+    } catch {
+      return [];
+    }
+  },
+
+  async getCachedProjectPins(projectId) {
+    try {
+      return projectId
+        ? await localDb.pins.where('project_id').equals(projectId).toArray()
+        : await localDb.pins.toArray();
+    } catch {
+      return [];
+    }
+  },
+
   async getAllProjectPins(projectId, params = {}) {
-    const qs = new URLSearchParams(params).toString();
-    const res = await authFetch(`${BASE_URL}/projects/${projectId}/pins${qs ? '?' + qs : ''}`);
-    if (!res.ok) throw new Error('Failed to fetch project pins');
-    return await res.json();
+    try {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return await this.getCachedProjectPins(projectId);
+      }
+      const qs = new URLSearchParams(params).toString();
+      const res = await authFetch(`${BASE_URL}/projects/${projectId}/pins${qs ? '?' + qs : ''}`);
+      if (!res.ok) throw new Error('Failed to fetch project pins');
+      const data = await res.json();
+      const hasFilters = Boolean(params.status || params.discipline || params.priority || params.search);
+      if (Array.isArray(data) && !hasFilters) {
+        try {
+          await localDb.pins.bulkPut(data);
+        } catch (_) {}
+      }
+      return data;
+    } catch (err) {
+      const cached = await this.getCachedProjectPins(projectId);
+      if (cached.length > 0) return cached;
+      throw err;
+    }
   },
 
   async getPin(id) {
@@ -494,15 +573,36 @@ export const api = {
   async deletePin(id) {
     const res = await authFetch(`${BASE_URL}/pins/${id}`, { method: 'DELETE' });
     if (!res.ok) throw new Error('Failed to delete pin');
-    await localDb.pins.delete(id);
+    try {
+      await localDb.pins.delete(id);
+      if (localDb.photos) {
+        await localDb.photos.where('pin_id').equals(id).delete();
+      }
+    } catch (_) {}
+    invalidateProjectPhotosClientCache();
     return await res.json();
   },
 
   // COMPANIES & AUDIT LOGS
-  async getCompanies() {
-    const res = await authFetch(`${BASE_URL}/companies`);
-    if (!res.ok) throw new Error('Failed to fetch companies');
-    return await res.json();
+  async getCompanies({ force = false } = {}) {
+    const now = Date.now();
+    if (!force && _companiesCache && (now - _companiesCacheAt) < SHORT_CACHE_TTL_MS) {
+      return _companiesCache;
+    }
+    if (!force && _companiesInflight) return _companiesInflight;
+    _companiesInflight = (async () => {
+      const res = await authFetch(`${BASE_URL}/companies`);
+      if (!res.ok) throw new Error('Failed to fetch companies');
+      const data = await res.json();
+      _companiesCache = data;
+      _companiesCacheAt = Date.now();
+      return data;
+    })();
+    try {
+      return await _companiesInflight;
+    } finally {
+      _companiesInflight = null;
+    }
   },
 
   async createCompany(payload) {
@@ -515,6 +615,7 @@ export const api = {
       const err = await res.json().catch(() => ({ error: 'Failed to create company' }));
       throw new Error(err.error || 'Failed to create company');
     }
+    invalidateDirectoryCaches();
     return await res.json();
   },
 
@@ -528,6 +629,7 @@ export const api = {
       const err = await res.json().catch(() => ({ error: 'Failed to update company' }));
       throw new Error(err.error || 'Failed to update company');
     }
+    invalidateDirectoryCaches();
     return await res.json();
   },
 
@@ -539,6 +641,7 @@ export const api = {
       const err = await res.json().catch(() => ({ error: 'Failed to delete company' }));
       throw new Error(err.error || 'Failed to delete company');
     }
+    invalidateDirectoryCaches();
     return await res.json();
   },
 
@@ -572,13 +675,76 @@ export const api = {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.detail || err.error || 'Failed to upload photo');
     }
-    return await res.json();
+    const created = await res.json();
+    invalidateProjectPhotosClientCache();
+    try {
+      if (created?.id && localDb.photos) {
+        await localDb.photos.put({ ...created, pin_id: created.pin_id || pinId });
+      }
+    } catch (_) {}
+    return created;
   },
 
-  async getProjectPhotos(projectId) {
-    const res = await authFetch(`${BASE_URL}/projects/${projectId}/photos`);
-    if (!res.ok) throw new Error('Failed to fetch project photos');
-    return await res.json();
+  async getCachedProjectPhotos(projectId) {
+    if (!projectId) return [];
+    const mem = _photosCacheByProject.get(projectId);
+    if (mem && Array.isArray(mem.data)) {
+      return mem.data;
+    }
+    try {
+      if (!localDb.photos) return [];
+      const rows = await localDb.photos.where('project_id').equals(projectId).toArray();
+      return rows.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    } catch {
+      return [];
+    }
+  },
+
+  async getProjectPhotos(projectId, { force = false } = {}) {
+    if (!projectId) return [];
+    const now = Date.now();
+    const cached = _photosCacheByProject.get(projectId);
+    if (!force && cached && (now - cached.at) < SHORT_CACHE_TTL_MS) {
+      return cached.data;
+    }
+    if (!force && _photosInflightByProject.has(projectId)) {
+      return _photosInflightByProject.get(projectId);
+    }
+
+    const reqPromise = (async () => {
+      try {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          return await this.getCachedProjectPhotos(projectId);
+        }
+        const res = await authFetch(`${BASE_URL}/projects/${projectId}/photos`);
+        if (!res.ok) throw new Error('Failed to fetch project photos');
+        const data = await res.json();
+        const rows = Array.isArray(data) ? data : [];
+        _photosCacheByProject.set(projectId, { data: rows, at: Date.now() });
+        try {
+          if (localDb.photos) {
+            await localDb.photos.where('project_id').equals(projectId).delete();
+            if (rows.length > 0) {
+              await localDb.photos.bulkPut(
+                rows.map((ph) => ({ ...ph, project_id: ph.project_id || projectId }))
+              );
+            }
+          }
+        } catch (_) {}
+        return rows;
+      } catch (err) {
+        const fallback = await this.getCachedProjectPhotos(projectId);
+        if (fallback.length > 0) return fallback;
+        throw err;
+      }
+    })();
+
+    _photosInflightByProject.set(projectId, reqPromise);
+    try {
+      return await reqPromise;
+    } finally {
+      _photosInflightByProject.delete(projectId);
+    }
   },
 
   // COMMENTS & FIELD REPORTS
@@ -802,10 +968,25 @@ export const api = {
   },
 
   // TEAM & APPROVAL LIFECYCLE
-  async getTeam() {
-    const res = await authFetch(`${BASE_URL}/team`);
-    if (!res.ok) throw new Error('Failed to fetch team members');
-    return await res.json();
+  async getTeam({ force = false } = {}) {
+    const now = Date.now();
+    if (!force && _teamCache && (now - _teamCacheAt) < SHORT_CACHE_TTL_MS) {
+      return _teamCache;
+    }
+    if (!force && _teamInflight) return _teamInflight;
+    _teamInflight = (async () => {
+      const res = await authFetch(`${BASE_URL}/team`);
+      if (!res.ok) throw new Error('Failed to fetch team members');
+      const data = await res.json();
+      _teamCache = data;
+      _teamCacheAt = Date.now();
+      return data;
+    })();
+    try {
+      return await _teamInflight;
+    } finally {
+      _teamInflight = null;
+    }
   },
 
   async addTeamMember(payload) {
@@ -818,6 +999,7 @@ export const api = {
       const err = await res.json().catch(() => ({ detail: 'Failed to add team member' }));
       throw new Error(err.detail || err.error || 'Failed to add team member');
     }
+    invalidateDirectoryCaches();
     return await res.json();
   },
 
@@ -829,6 +1011,7 @@ export const api = {
       const err = await res.json().catch(() => ({ detail: 'Failed to approve account' }));
       throw new Error(err.detail || err.error || 'Failed to approve account');
     }
+    invalidateDirectoryCaches();
     return await res.json();
   },
 
@@ -842,6 +1025,7 @@ export const api = {
       const err = await res.json().catch(() => ({ detail: 'Failed to reject account' }));
       throw new Error(err.detail || err.error || 'Failed to reject account');
     }
+    invalidateDirectoryCaches();
     return await res.json();
   },
 
@@ -853,6 +1037,7 @@ export const api = {
       const err = await res.json().catch(() => ({ detail: 'Failed to suspend account' }));
       throw new Error(err.detail || err.error || 'Failed to suspend account');
     }
+    invalidateDirectoryCaches();
     return await res.json();
   },
 
@@ -864,6 +1049,7 @@ export const api = {
       const err = await res.json().catch(() => ({ detail: 'Failed to reactivate account' }));
       throw new Error(err.detail || err.error || 'Failed to reactivate account');
     }
+    invalidateDirectoryCaches();
     return await res.json();
   },
 
@@ -888,12 +1074,14 @@ export const api = {
       const err = await res.json().catch(() => ({ detail: 'Failed to update member' }));
       throw new Error(err.detail || err.error || 'Failed to update member');
     }
+    invalidateDirectoryCaches();
     return await res.json();
   },
 
   async deleteTeamMember(id) {
     const res = await authFetch(`${BASE_URL}/team/${id}`, { method: 'DELETE' });
     if (!res.ok) throw new Error('Failed to remove team member');
+    invalidateDirectoryCaches();
     return await res.json();
   },
 
