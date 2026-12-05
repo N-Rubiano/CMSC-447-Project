@@ -358,6 +358,14 @@ function BuildingFloorSelector({
 
   useDismiss(rootRef, open, (reason) => close(reason === 'escape'));
 
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const isCoarsePointer = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    if (!isCoarsePointer) {
+      searchRef.current?.focus();
+    }
+  }, [open]);
+
   const openAt = (nextStep) => {
     if (open && step === nextStep) {
       close();
@@ -541,7 +549,6 @@ function BuildingFloorSelector({
                 onKeyDown={onSearchKeyDown}
                 placeholder={`Search ${umbcBuildings.length} buildings (e.g. Engineering, Sciences, Library)…`}
                 aria-label="Search buildings"
-                autoFocus
               />
               {query && (
                 <button
