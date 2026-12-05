@@ -30,6 +30,7 @@ import {
 import { TRADES } from '../data/mockData';
 import { CANONICAL_ROLES, ROLE_LABELS, ROLE_TO_CATEGORY, hasCapability } from '../data/rbac';
 import { api } from '../services/api';
+import './TeamPage.css';
 
 // CANONICAL_ROLES, ROLE_LABELS, and ROLE_TO_CATEGORY are imported from '../data/rbac'
 
@@ -451,7 +452,7 @@ export default function TeamPage({ currentUser, projects = [] }) {
     .filter(m => (m.status || 'active') === 'pending_approval').length;
 
   return (
-    <div className="page-container">
+    <div className="page-container team-page">
       {/* Toast Notification */}
       {toast && (
         <div style={{
@@ -547,15 +548,6 @@ export default function TeamPage({ currentUser, projects = [] }) {
         role="tablist"
         aria-label="Filter directory by project role"
         className="team-role-tablist"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 6,
-          padding: '6px',
-          backgroundColor: 'var(--surface-muted)',
-          border: '1px solid var(--border-subtle)',
-          borderRadius: 10
-        }}
       >
         {(() => {
           const totalCount = TEAMS.reduce((acc, t) => acc + (teamMembers[t.key]?.length || 0), 0);
@@ -752,18 +744,9 @@ export default function TeamPage({ currentUser, projects = [] }) {
         const canAddCurrent = isAdmin || (isGC && (roleFilter === 'all' || roleFilter === 'sub_contractor'));
 
         return (
-          <div
-            className="card"
-            style={{
-              borderRadius: 12,
-              backgroundColor: '#FFFFFF',
-              border: '1px solid var(--border)',
-              boxShadow: '0 1px 3px rgba(24, 24, 27, 0.04)',
-              overflow: 'hidden'
-            }}
-          >
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 13 }}>
+          <div className="card team-directory-card">
+            <div className="team-directory-scroll">
+              <table className="team-directory-table">
                 <thead>
                   <tr style={{
                     backgroundColor: '#FAFAF9',

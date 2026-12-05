@@ -169,7 +169,7 @@ export default function ProjectTeamModal({ project, currentUser, allUsers, onClo
         </div>
 
         {/* Content Body */}
-        <div style={{ padding: 24, overflowY: 'auto', flex: 1 }}>
+        <div style={{ padding: 24, overflowY: 'auto', flex: 1, minHeight: 0, WebkitOverflowScrolling: 'touch' }}>
           {error && (
             <div style={{
               padding: '10px 14px',
