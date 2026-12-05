@@ -1,7 +1,14 @@
 /* TeamPage.css — Responsive layout & scroll behavior for Team Administration & Onboarding */
 
+.team-page {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .team-page > * {
   flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .team-role-tablist {
@@ -10,6 +17,9 @@
   flex-wrap: wrap;
   gap: 6px;
   padding: 6px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   background-color: var(--surface-muted);
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
@@ -17,6 +27,9 @@
 
 .team-directory-card {
   flex-shrink: 0;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   border-radius: 12px;
   background-color: #FFFFFF;
   border: 1px solid var(--border);
@@ -26,6 +39,7 @@
 
 .team-directory-scroll {
   width: 100%;
+  max-width: 100%;
   overflow-x: auto;
   overflow-y: visible;
   -webkit-overflow-scrolling: touch;
@@ -33,10 +47,18 @@
 
 .team-directory-table {
   width: 100%;
-  min-width: 720px;
+  min-width: 680px;
   border-collapse: collapse;
   text-align: left;
   font-size: 13px;
+}
+
+@media (max-width: 1120px) {
+  .team-directory-table th,
+  .team-directory-table td {
+    padding-left: 10px !important;
+    padding-right: 10px !important;
+  }
 }
 
 @media (max-width: 820px) {

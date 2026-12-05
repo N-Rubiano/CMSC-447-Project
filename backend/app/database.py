@@ -19,6 +19,7 @@ from contextlib import contextmanager
 
 from sqlalchemy import create_engine, text, event
 from sqlalchemy.orm import sessionmaker, Session
+from sqlalchemy.pool import NullPool
 
 from .config import settings
 
@@ -38,16 +39,23 @@ def _make_engine():
             connect_args["ssl_context"] = ssl_ctx
 
         is_serverless = bool(os.getenv("VERCEL"))
-        engine = create_engine(
-            url,
-            pool_size=3 if is_serverless else 10,
-            max_overflow=5 if is_serverless else 20,
-            pool_timeout=30,
-            pool_recycle=1800,
-            pool_pre_ping=True,
-            connect_args=connect_args,
-            echo=(os.getenv("DEBUG_SQL", "false").lower() == "true"),
-        )
+        engine_kwargs = {
+            "connect_args": connect_args,
+            "echo": (os.getenv("DEBUG_SQL", "false").lower() == "true"),
+        }
+        if is_serverless:
+            # Supabase Session Pooler caps total concurrent clients (15). NullPool closes
+            # connections immediately after each request so frozen Vercel lambdas never hoard slots.
+            engine_kwargs["poolclass"] = NullPool
+        else:
+            engine_kwargs.update({
+                "pool_size": 10,
+                "max_overflow": 20,
+                "pool_timeout": 30,
+                "pool_recycle": 1800,
+                "pool_pre_ping": True,
+            })
+        engine = create_engine(url, **engine_kwargs)
     else:
         # SQLite – strip the async driver prefix if present
         sqlite_url = url.replace("sqlite+aiosqlite://", "sqlite://")
@@ -827,11 +835,29 @@ def _row_to_dict(row) -> dict:
     return {k: _clean_db_value(v) for k, v in d.items()}
 
 
+def _run_with_pool_retry(fn):
+    """Retry once briefly if Supabase session pooler momentarily hits max clients."""
+    import time
+
+    for attempt in range(2):
+        try:
+            return fn()
+        except Exception as exc:
+            msg = str(exc)
+            is_pool_limit = "EMAXCONNSESSION" in msg or "max clients reached" in msg
+            if is_pool_limit and attempt == 0:
+                time.sleep(0.15)
+                continue
+            raise
+
+
 def execute_query(sql: str, params: dict | None = None) -> list[dict]:
     """Execute a SELECT and return rows as list[dict]."""
-    with engine.connect() as conn:
-        result = conn.execute(text(sql), params or {})
-        return [_row_to_dict(r) for r in result]
+    def _op():
+        with engine.connect() as conn:
+            result = conn.execute(text(sql), params or {})
+            return [_row_to_dict(r) for r in result]
+    return _run_with_pool_retry(_op)
 
 
 def execute_one(sql: str, params: dict | None = None) -> dict | None:
@@ -842,18 +868,22 @@ def execute_one(sql: str, params: dict | None = None) -> dict | None:
 
 def execute_write(sql: str, params: dict | None = None) -> int:
     """Execute an INSERT/UPDATE/DELETE; return rowcount."""
-    with engine.connect() as conn:
-        result = conn.execute(text(sql), params or {})
-        conn.commit()
-        return result.rowcount
+    def _op():
+        with engine.connect() as conn:
+            result = conn.execute(text(sql), params or {})
+            conn.commit()
+            return result.rowcount
+    return _run_with_pool_retry(_op)
 
 
 def execute_write_many(statements: list[tuple[str, dict]]):
     """Execute multiple write statements in a single transaction."""
-    with engine.connect() as conn:
-        for sql, params in statements:
-            conn.execute(text(sql), params or {})
-        conn.commit()
+    def _op():
+        with engine.connect() as conn:
+            for sql, params in statements:
+                conn.execute(text(sql), params or {})
+            conn.commit()
+    return _run_with_pool_retry(_op)
 
 
 # ---------------------------------------------------------------------------

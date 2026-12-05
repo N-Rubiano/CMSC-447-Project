@@ -152,7 +152,9 @@ export default function DocumentsPage({
   const updateDocList = (updater) => {
     setDocuments((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater;
-      if (onDocumentsChange) onDocumentsChange(next);
+      if (onDocumentsChange) {
+        queueMicrotask(() => onDocumentsChange(next));
+      }
       return next;
     });
   };

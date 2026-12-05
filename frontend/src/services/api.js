@@ -47,6 +47,9 @@ let _companiesCacheAt = 0;
 let _companiesInflight = null;
 const _photosCacheByProject = new Map();
 const _photosInflightByProject = new Map();
+let _projectsInflight = null;
+const _sheetsInflightByProject = new Map();
+const _pinsInflightByKey = new Map();
 
 function invalidateDirectoryCaches() {
   _teamCache = null;
@@ -232,19 +235,27 @@ export const api = {
 
   // PROJECTS
   async getProjects() {
-    try {
-      if (!navigator.onLine) {
+    if (_projectsInflight) return _projectsInflight;
+    _projectsInflight = (async () => {
+      try {
+        if (!navigator.onLine) {
+          return await localDb.projects.toArray();
+        }
+        const res = await authFetch(`${BASE_URL}/projects`);
+        if (!res.ok) throw new Error('Failed to fetch projects');
+        const data = await res.json();
+        // Cache in IndexedDB
+        await localDb.projects.bulkPut(data);
+        return data;
+      } catch (err) {
+        console.warn('Falling back to local projects cache:', err);
         return await localDb.projects.toArray();
       }
-      const res = await authFetch(`${BASE_URL}/projects`);
-      if (!res.ok) throw new Error('Failed to fetch projects');
-      const data = await res.json();
-      // Cache in IndexedDB
-      await localDb.projects.bulkPut(data);
-      return data;
-    } catch (err) {
-      console.warn('Falling back to local projects cache:', err);
-      return await localDb.projects.toArray();
+    })();
+    try {
+      return await _projectsInflight;
+    } finally {
+      _projectsInflight = null;
     }
   },
 
@@ -312,18 +323,29 @@ export const api = {
 
   // SHEETS
   async getSheets(projectId) {
-    try {
-      if (!navigator.onLine) {
+    if (_sheetsInflightByProject.has(projectId)) {
+      return _sheetsInflightByProject.get(projectId);
+    }
+    const reqPromise = (async () => {
+      try {
+        if (!navigator.onLine) {
+          return await localDb.sheets.where('project_id').equals(projectId).toArray();
+        }
+        const res = await authFetch(`${BASE_URL}/projects/${projectId}/sheets`);
+        if (!res.ok) throw new Error('Failed to fetch sheets');
+        const data = await res.json();
+        await localDb.sheets.bulkPut(data);
+        return data;
+      } catch (err) {
+        console.warn('Falling back to local sheets cache:', err);
         return await localDb.sheets.where('project_id').equals(projectId).toArray();
       }
-      const res = await authFetch(`${BASE_URL}/projects/${projectId}/sheets`);
-      if (!res.ok) throw new Error('Failed to fetch sheets');
-      const data = await res.json();
-      await localDb.sheets.bulkPut(data);
-      return data;
-    } catch (err) {
-      console.warn('Falling back to local sheets cache:', err);
-      return await localDb.sheets.where('project_id').equals(projectId).toArray();
+    })();
+    _sheetsInflightByProject.set(projectId, reqPromise);
+    try {
+      return await reqPromise;
+    } finally {
+      _sheetsInflightByProject.delete(projectId);
     }
   },
 
@@ -437,25 +459,37 @@ export const api = {
   },
 
   async getAllProjectPins(projectId, params = {}) {
+    const qs = new URLSearchParams(params).toString();
+    const inflightKey = `${projectId}:${qs}`;
+    if (_pinsInflightByKey.has(inflightKey)) {
+      return _pinsInflightByKey.get(inflightKey);
+    }
+    const reqPromise = (async () => {
+      try {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          return await this.getCachedProjectPins(projectId);
+        }
+        const res = await authFetch(`${BASE_URL}/projects/${projectId}/pins${qs ? '?' + qs : ''}`);
+        if (!res.ok) throw new Error('Failed to fetch project pins');
+        const data = await res.json();
+        const hasFilters = Boolean(params.status || params.discipline || params.priority || params.search);
+        if (Array.isArray(data) && !hasFilters) {
+          try {
+            await localDb.pins.bulkPut(data);
+          } catch (_) {}
+        }
+        return data;
+      } catch (err) {
+        const cached = await this.getCachedProjectPins(projectId);
+        if (cached.length > 0) return cached;
+        throw err;
+      }
+    })();
+    _pinsInflightByKey.set(inflightKey, reqPromise);
     try {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        return await this.getCachedProjectPins(projectId);
-      }
-      const qs = new URLSearchParams(params).toString();
-      const res = await authFetch(`${BASE_URL}/projects/${projectId}/pins${qs ? '?' + qs : ''}`);
-      if (!res.ok) throw new Error('Failed to fetch project pins');
-      const data = await res.json();
-      const hasFilters = Boolean(params.status || params.discipline || params.priority || params.search);
-      if (Array.isArray(data) && !hasFilters) {
-        try {
-          await localDb.pins.bulkPut(data);
-        } catch (_) {}
-      }
-      return data;
-    } catch (err) {
-      const cached = await this.getCachedProjectPins(projectId);
-      if (cached.length > 0) return cached;
-      throw err;
+      return await reqPromise;
+    } finally {
+      _pinsInflightByKey.delete(inflightKey);
     }
   },
 
