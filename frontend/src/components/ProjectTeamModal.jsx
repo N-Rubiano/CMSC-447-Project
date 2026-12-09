@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Users, UserPlus, Shield, HardHat, Wrench, Trash2, CheckCircle2, UserCheck, Layers, Building2 } from 'lucide-react';
 import { api } from '../services/api';
+import { hasCapability } from '../data/rbac';
 
 const ROLE_DISPLAY = {
   admin: { label: 'Facility Administrator', icon: Shield, color: '#DC2626', bg: '#FEE2E2' },
@@ -20,8 +21,8 @@ export default function ProjectTeamModal({ project, currentUser, allUsers, onClo
   const [addingSub, setAddingSub] = useState(false);
   const [error, setError] = useState('');
 
-  const isAdmin = currentUser?.role === 'admin';
-  const isGc = currentUser?.role === 'general_contractor';
+  const isAdmin = hasCapability(currentUser?.role, 'adminSettings');
+  const isGc = !isAdmin && hasCapability(currentUser?.role, 'manageTeam');
 
   useEffect(() => {
     if (!project) return;
@@ -168,7 +169,7 @@ export default function ProjectTeamModal({ project, currentUser, allUsers, onClo
         </div>
 
         {/* Content Body */}
-        <div style={{ padding: 24, overflowY: 'auto', flex: 1 }}>
+        <div style={{ padding: 24, overflowY: 'auto', flex: 1, minHeight: 0, WebkitOverflowScrolling: 'touch' }}>
           {error && (
             <div style={{
               padding: '10px 14px',

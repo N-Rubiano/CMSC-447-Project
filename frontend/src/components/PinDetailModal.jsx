@@ -32,6 +32,8 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { api } from '../services/api';
+import { hasCapability } from '../data/rbac';
+import { buildCompressedPhotoFormData } from '../utils/imageCompressor';
 import PhotoZoomLightbox from './PhotoZoomLightbox';
 import { computeSubcontractorInitials } from './CircleStampModal';
 
@@ -168,11 +170,11 @@ export default function PinDetailModal({
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const formData = new FormData();
-    formData.append('photo', file);
-    formData.append('caption', currentUser?.role === 'sub_contractor' ? 'Resolution work photo' : 'Field inspection photo');
-    formData.append('uploaded_by', currentUser?.name || 'Field Inspector');
-    formData.append('type', currentUser?.role === 'sub_contractor' ? 'work_completed' : 'issue');
+    const formData = await buildCompressedPhotoFormData(file, {
+      caption: currentUser?.role === 'sub_contractor' ? 'Resolution work photo' : 'Field inspection photo',
+      uploaded_by: currentUser?.name || 'Field Inspector',
+      type: currentUser?.role === 'sub_contractor' ? 'work_completed' : 'issue',
+    });
 
     try {
       await api.uploadPhoto(pin.id, formData);
@@ -192,8 +194,14 @@ export default function PinDetailModal({
   const isArchitect = currentUser?.role === 'architect';
   const isOwner = currentUser?.role === 'owner';
   const isInspector = currentUser?.role === 'field_inspector';
-  // Facility Admin has sole authority to delete pins
-  const canDelete = isAdmin;
+
+  const canDelete = hasCapability(currentUser?.role, 'closeAndDeletePins');
+  const canAssign = hasCapability(currentUser?.role, 'assignPunches');
+  const canApproveSignoffs = hasCapability(currentUser?.role, 'approvePunches');
+  const canClosePins = hasCapability(currentUser?.role, 'closeAndDeletePins');
+  const canUploadPhotos = hasCapability(currentUser?.role, 'uploadPhotos');
+  const canPostComments = hasCapability(currentUser?.role, 'postComments');
+  const canEditFields = !isSub && (hasCapability(currentUser?.role, 'dropPins') || hasCapability(currentUser?.role, 'assignPunches') || canApproveSignoffs);
 
   return (
     <div style={{
@@ -415,7 +423,7 @@ export default function PinDetailModal({
               {/* General Contractor Actions */}
               {isGc && (
                 <div>
-                  {pin?.status === 'submitted_for_contractor_review' && (
+                  {pin?.status === 'submitted_for_contractor_review' && canApproveSignoffs && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                       <div style={{ fontSize: 12, fontWeight: 700, color: '#92400E' }}>
                         Subcontractor submitted completed work. Review and take action:
@@ -464,7 +472,7 @@ export default function PinDetailModal({
               )}
 
               {/* Facility Admin Actions */}
-              {isAdmin && (
+              {isAdmin && canClosePins && (
                 <div>
                   {pin?.status === 'submitted_for_admin_review' ? (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -630,7 +638,7 @@ export default function PinDetailModal({
 
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                         <span style={{ color: '#64748B', fontWeight: 600 }}>Delegated Subcontractor:</span>
-                        {isGc ? (
+                        {canAssign ? (
                           <select
                             value={pin?.assigned_subcontractor_id || ''}
                             onChange={(e) => handleAssignDelegation(e.target.value)}
@@ -664,7 +672,7 @@ export default function PinDetailModal({
                     </label>
                     <input
                       type="text"
-                      disabled={isSub}
+                      disabled={!canEditFields}
                       value={pin?.title || ''}
                       onChange={(e) => handleFieldChange('title', e.target.value)}
                       onBlur={handleSaveFields}
@@ -672,7 +680,7 @@ export default function PinDetailModal({
                       style={{
                         width: '100%',
                         padding: '10px 12px',
-                        backgroundColor: isSub ? '#F8FAFC' : '#FFFFFF',
+                        backgroundColor: !canEditFields ? '#F8FAFC' : '#FFFFFF',
                         border: '1.5px solid var(--border-default)',
                         borderRadius: 'var(--radius-sm)',
                         color: 'var(--text-main)',
@@ -690,7 +698,7 @@ export default function PinDetailModal({
                     </label>
                     <textarea
                       rows={3}
-                      disabled={isSub}
+                      disabled={!canEditFields}
                       value={pin?.description || ''}
                       onChange={(e) => handleFieldChange('description', e.target.value)}
                       onBlur={handleSaveFields}
@@ -698,7 +706,7 @@ export default function PinDetailModal({
                       style={{
                         width: '100%',
                         padding: '10px 12px',
-                        backgroundColor: isSub ? '#F8FAFC' : '#FFFFFF',
+                        backgroundColor: !canEditFields ? '#F8FAFC' : '#FFFFFF',
                         border: '1.5px solid var(--border-default)',
                         borderRadius: 'var(--radius-sm)',
                         color: 'var(--text-main)',
@@ -718,13 +726,13 @@ export default function PinDetailModal({
                         Trade / Discipline
                       </label>
                       <select
-                        disabled={isSub}
+                        disabled={!canEditFields}
                         value={pin?.discipline || 'architectural'}
                         onChange={(e) => { handleFieldChange('discipline', e.target.value); handleSaveFields(); }}
                         style={{
                           width: '100%',
                           padding: '9px 10px',
-                          backgroundColor: isSub ? '#F8FAFC' : '#FFFFFF',
+                          backgroundColor: !canEditFields ? '#F8FAFC' : '#FFFFFF',
                           border: '1.5px solid var(--border-default)',
                           borderRadius: 'var(--radius-sm)',
                           color: 'var(--text-main)',
@@ -744,13 +752,13 @@ export default function PinDetailModal({
                         Priority Level
                       </label>
                       <select
-                        disabled={isSub}
+                        disabled={!canEditFields}
                         value={pin?.priority || 'medium'}
                         onChange={(e) => { handleFieldChange('priority', e.target.value); handleSaveFields(); }}
                         style={{
                           width: '100%',
                           padding: '9px 10px',
-                          backgroundColor: isSub ? '#F8FAFC' : '#FFFFFF',
+                          backgroundColor: !canEditFields ? '#F8FAFC' : '#FFFFFF',
                           border: '1.5px solid var(--border-default)',
                           borderRadius: 'var(--radius-sm)',
                           color: 'var(--text-main)',
@@ -773,13 +781,13 @@ export default function PinDetailModal({
                       Root Cause
                     </label>
                     <select
-                      disabled={isSub}
+                      disabled={!canEditFields}
                       value={pin?.root_cause || 'Workmanship / Craftsmanship Defect'}
                       onChange={(e) => { handleFieldChange('root_cause', e.target.value); handleSaveFields(); }}
                       style={{
                         width: '100%',
                         padding: '9px 10px',
-                        backgroundColor: isSub ? '#F8FAFC' : '#FFFFFF',
+                        backgroundColor: !canEditFields ? '#F8FAFC' : '#FFFFFF',
                         border: '1.5px solid var(--border-default)',
                         borderRadius: 'var(--radius-sm)',
                         color: 'var(--text-main)',
@@ -807,14 +815,14 @@ export default function PinDetailModal({
                       </label>
                       <input
                         type="text"
-                        disabled={isSub}
+                        disabled={!canEditFields}
                         value={pin?.room_location || ''}
                         onChange={(e) => handleFieldChange('room_location', e.target.value)}
                         onBlur={handleSaveFields}
                         style={{
                           width: '100%',
                           padding: '9px 10px',
-                          backgroundColor: isSub ? '#F8FAFC' : '#FFFFFF',
+                          backgroundColor: !canEditFields ? '#F8FAFC' : '#FFFFFF',
                           border: '1.5px solid var(--border-default)',
                           borderRadius: 'var(--radius-sm)',
                           fontSize: 12.5,
@@ -830,13 +838,13 @@ export default function PinDetailModal({
                       </label>
                       <input
                         type="date"
-                        disabled={isSub}
+                        disabled={!canEditFields}
                         value={pin?.due_date || ''}
                         onChange={(e) => { handleFieldChange('due_date', e.target.value); handleSaveFields(); }}
                         style={{
                           width: '100%',
                           padding: '8px 10px',
-                          backgroundColor: isSub ? '#F8FAFC' : '#FFFFFF',
+                          backgroundColor: !canEditFields ? '#F8FAFC' : '#FFFFFF',
                           border: '1.5px solid var(--border-default)',
                           borderRadius: 'var(--radius-sm)',
                           fontSize: 12.5,
@@ -857,20 +865,24 @@ export default function PinDetailModal({
                     <span style={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>
                       Attachments & Proof of Work ({pin?.photos?.length || 0})
                     </span>
-                    <button
-                      onClick={() => fileInputRef.current?.click()}
-                      className="btn-primary"
-                      style={{ padding: '6px 12px', fontSize: 11.5, gap: 6, backgroundColor: '#5C3A21' }}
-                    >
-                      <Camera size={13} /> Add Photo
-                    </button>
-                    <input
-                      type="file"
-                      ref={fileInputRef}
-                      onChange={handlePhotoUpload}
-                      accept="image/*"
-                      style={{ display: 'none' }}
-                    />
+                    {canUploadPhotos && (
+                      <>
+                        <button
+                          onClick={() => fileInputRef.current?.click()}
+                          className="btn-primary"
+                          style={{ padding: '6px 12px', fontSize: 11.5, gap: 6, backgroundColor: '#5C3A21' }}
+                        >
+                          <Camera size={13} /> Add Photo
+                        </button>
+                        <input
+                          type="file"
+                          ref={fileInputRef}
+                          onChange={handlePhotoUpload}
+                          accept="image/*"
+                          style={{ display: 'none' }}
+                        />
+                      </>
+                    )}
                   </div>
 
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 12 }}>
@@ -893,7 +905,7 @@ export default function PinDetailModal({
                             title="Click to Zoom In / Inspect Photo"
                           >
                             <img
-                              src={ph.url}
+                              src={ph.thumbnail_url || ph.url}
                               alt="Punch photo"
                               style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                             />
@@ -992,30 +1004,32 @@ export default function PinDetailModal({
                     )}
                   </div>
 
-                  <form onSubmit={handleAddComment} style={{ display: 'flex', gap: 8 }}>
-                    <input
-                      type="text"
-                      placeholder="Add field note or status update..."
-                      value={newComment}
-                      onChange={(e) => setNewComment(e.target.value)}
-                      style={{
-                        flex: 1,
-                        padding: '9px 12px',
-                        backgroundColor: '#FFFFFF',
-                        border: '1.5px solid var(--border-default)',
-                        borderRadius: 6,
-                        fontSize: 13,
-                        outline: 'none'
-                      }}
-                    />
-                    <button
-                      type="submit"
-                      className="btn-primary"
-                      style={{ padding: '9px 14px', backgroundColor: '#5C3A21' }}
-                    >
-                      <Send size={14} />
-                    </button>
-                  </form>
+                  {canPostComments && (
+                    <form onSubmit={handleAddComment} style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        type="text"
+                        placeholder="Add field note or status update..."
+                        value={newComment}
+                        onChange={(e) => setNewComment(e.target.value)}
+                        style={{
+                          flex: 1,
+                          padding: '9px 12px',
+                          backgroundColor: '#FFFFFF',
+                          border: '1.5px solid var(--border-default)',
+                          borderRadius: 6,
+                          fontSize: 13,
+                          outline: 'none'
+                        }}
+                      />
+                      <button
+                        type="submit"
+                        className="btn-primary"
+                        style={{ padding: '9px 14px', backgroundColor: '#5C3A21' }}
+                      >
+                        <Send size={14} />
+                      </button>
+                    </form>
+                  )}
                 </div>
               )}
 

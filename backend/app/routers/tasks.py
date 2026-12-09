@@ -31,7 +31,14 @@ from fastapi.responses import StreamingResponse
 
 from ..auth import get_current_user
 from ..database import add_audit_log, execute_one, execute_query, execute_write, get_audit_logs, settings
-from ..permissions import can_user_access_project
+from ..permissions import can_user_access_project, has_permission
+from ..services.image_processor import process_field_photo
+from ..services.storage import (
+    delete_from_supabase_storage,
+    get_writable_uploads_dir,
+    persist_local_upload,
+    upload_to_supabase_storage,
+)
 from ..services.task_validator import (
     CSV_COLUMN_SPEC,
     get_all_subcontractors,
@@ -48,12 +55,7 @@ from ..sio import sio
 
 router = APIRouter(tags=["tasks"])
 
-try:
-    UPLOADS_DIR = Path(__file__).parent.parent.parent / "uploads"
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-except Exception:
-    UPLOADS_DIR = Path("/tmp/uploads")
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+UPLOADS_DIR = get_writable_uploads_dir()
 
 
 # ---------------------------------------------------------------------------
@@ -61,7 +63,7 @@ except Exception:
 # ---------------------------------------------------------------------------
 
 def can_write_task(user: dict) -> bool:
-    return user.get("role") in ("admin", "general_contractor", "power_collaborator")
+    return has_permission(user, "task.manage")
 
 
 def resolve_task(task_id: str) -> Optional[dict]:
@@ -102,12 +104,64 @@ def generate_task_id(project_id: str) -> tuple[int, str]:
     return next_num, f"TASK-{str(next_num).zfill(5)}"
 
 
-def _save_upload(file: UploadFile) -> str:
-    ext = Path(file.filename or "file").suffix
-    filename = f"{int(datetime.now().timestamp()*1000)}-{uuid.uuid4().hex}{ext}"
-    dest = UPLOADS_DIR / filename
-    dest.write_bytes(file.file.read())
-    return f"/uploads/{filename}"
+def _save_upload(
+    file: UploadFile,
+    thumbnail_file: Optional[UploadFile] = None,
+) -> tuple[str, Optional[str]]:
+    ext = Path(file.filename or "file").suffix.lower()
+    content = file.file.read()
+    is_video = ext in (".mp4", ".mov", ".avi", ".webm")
+
+    if is_video or ext == ".pdf":
+        filename = f"{int(datetime.now().timestamp()*1000)}-{uuid.uuid4().hex}{ext}"
+        public_url = upload_to_supabase_storage(
+            content, filename, file.content_type or "application/octet-stream", bucket="pin-photos", label="attachment"
+        )
+        persist_local_upload(content, filename, public_url=public_url)
+        return public_url or f"/uploads/{filename}", None
+
+    client_thumb_bytes: Optional[bytes] = None
+    if thumbnail_file is not None and hasattr(thumbnail_file, "file"):
+        raw_thumb = thumbnail_file.file.read()
+        if raw_thumb:
+            client_thumb_bytes = raw_thumb
+
+    assets = process_field_photo(
+        content,
+        filename=file.filename or "photo.jpg",
+        content_type=file.content_type,
+        client_thumb_bytes=client_thumb_bytes,
+    )
+    stamp = int(datetime.now().timestamp() * 1000)
+    token = uuid.uuid4().hex
+    filename = f"{stamp}-{token}{assets.full_ext}"
+    public_url = upload_to_supabase_storage(
+        assets.full_bytes,
+        filename,
+        assets.full_content_type or "application/octet-stream",
+        bucket="pin-photos",
+        label="attachment",
+    )
+    persist_local_upload(assets.full_bytes, filename, public_url=public_url)
+    full_url = public_url or f"/uploads/{filename}"
+
+    thumb_url: Optional[str] = None
+    if assets.thumb_bytes:
+        thumb_filename = f"thumbs/{stamp}-{token}{assets.thumb_ext}"
+        try:
+            thumb_public = upload_to_supabase_storage(
+                assets.thumb_bytes,
+                thumb_filename,
+                assets.thumb_content_type or "image/webp",
+                bucket="pin-photos",
+                label="attachment thumbnail",
+            )
+            persist_local_upload(assets.thumb_bytes, thumb_filename, public_url=thumb_public)
+            thumb_url = thumb_public or f"/uploads/{thumb_filename}"
+        except Exception:
+            delete_from_supabase_storage(full_url, default_bucket="pin-photos")
+            raise
+    return full_url, thumb_url
 
 
 # ---------------------------------------------------------------------------
@@ -121,8 +175,8 @@ def list_subcontractors(current_user: dict = Depends(get_current_user)):
 
 @router.post("/api/subcontractors", status_code=201)
 async def register_subcontractor(body: dict, current_user: dict = Depends(get_current_user)):
-    if current_user.get("role") not in ("admin", "general_contractor"):
-        raise HTTPException(403, "Only Admins and General Contractors can register subcontractors.")
+    if not has_permission(current_user, "task.manage"):
+        raise HTTPException(403, "Your role does not have permission to register subcontractors.")
 
     name = (body.get("name") or "").strip()
     initials = (body.get("initials") or "").strip()
@@ -154,7 +208,7 @@ async def register_subcontractor(body: dict, current_user: dict = Depends(get_cu
 
 @router.patch("/api/subcontractors/{sub_id}")
 async def update_subcontractor(sub_id: str, body: dict, current_user: dict = Depends(get_current_user)):
-    if current_user.get("role") not in ("admin", "general_contractor"):
+    if not has_permission(current_user, "task.manage"):
         raise HTTPException(403, "Forbidden.")
     existing = execute_one("SELECT * FROM subcontractors WHERE id=:id", {"id": sub_id})
     if not existing:
@@ -177,7 +231,7 @@ async def update_subcontractor(sub_id: str, body: dict, current_user: dict = Dep
 
 @router.delete("/api/subcontractors/{sub_id}")
 async def delete_subcontractor(sub_id: str, current_user: dict = Depends(get_current_user)):
-    if current_user.get("role") != "admin":
+    if not has_permission(current_user, "system.admin") and not has_permission(current_user, "pin.delete"):
         raise HTTPException(403, "Only Admins can remove subcontractors.")
     sub = execute_one("SELECT * FROM subcontractors WHERE id=:id", {"id": sub_id})
     if not sub:
@@ -512,6 +566,7 @@ async def add_task_comment(task_id: str, body: dict, current_user: dict = Depend
 async def upload_task_attachment(
     task_id: str,
     file: UploadFile = File(...),
+    thumbnail: Optional[UploadFile] = File(None),
     caption: str = Form(""),
     current_user: dict = Depends(get_current_user),
 ):
@@ -521,21 +576,39 @@ async def upload_task_attachment(
     if not task:
         raise HTTPException(404, "Task not found.")
 
-    file_url = _save_upload(file)
+    file_url, thumb_url = _save_upload(file, thumbnail_file=thumbnail)
     ext = Path(file.filename or "").suffix.lower()
     is_video = ext in (".mp4", ".mov", ".avi", ".webm")
     ftype = "video" if is_video else "photo"
     att_id = f"att-{uuid.uuid4().hex[:8]}"
     now = datetime.now(timezone.utc).isoformat()
+    final_thumb = None if is_video else (thumb_url or file_url)
 
-    execute_write(
-        """INSERT INTO pin_photos (id,pin_id,type,url,thumbnail_url,caption,uploaded_by,uploaded_by_id,created_at)
-           VALUES (:id,:pid,:type,:url,:thumb,:cap,:by,:byid,:now)""",
-        dict(id=att_id, pid=task_id, type=ftype, url=file_url,
-             thumb=None if is_video else file_url, cap=caption,
-             by=current_user.get("name"), byid=current_user.get("id"), now=now),
-    )
+    try:
+        execute_write(
+            """INSERT INTO pin_photos (id,pin_id,type,url,thumbnail_url,caption,uploaded_by,uploaded_by_id,created_at)
+               VALUES (:id,:pid,:type,:url,:thumb,:cap,:by,:byid,:now)""",
+            dict(
+                id=att_id,
+                pid=task_id,
+                type=ftype,
+                url=file_url,
+                thumb=final_thumb,
+                cap=caption,
+                by=current_user.get("name"),
+                byid=current_user.get("id"),
+                now=now,
+            ),
+        )
+    except Exception:
+        delete_from_supabase_storage(file_url, default_bucket="pin-photos")
+        if final_thumb and final_thumb != file_url:
+            delete_from_supabase_storage(final_thumb, default_bucket="pin-photos")
+        raise
 
+    from ..services.cache import cache
+
+    cache.delete(f"project_photos:{task['project_id']}")
     att = execute_one("SELECT * FROM pin_photos WHERE id=:id", {"id": att_id})
     await sio.emit("task:attachment", {"taskId": task_id, "attachment": att},
                    room=f"project:{task['project_id']}")
@@ -579,8 +652,8 @@ async def import_csv(
     csv: UploadFile = File(...),
     current_user: dict = Depends(get_current_user),
 ):
-    if current_user.get("role") not in ("admin", "general_contractor"):
-        raise HTTPException(403, "Only Admins and General Contractors can bulk import tasks.")
+    if not has_permission(current_user, "task.manage"):
+        raise HTTPException(403, "Your role does not have permission to bulk import tasks.")
 
     content = csv.file.read().decode("utf-8", errors="replace")
     reader = csv_module.DictReader(io.StringIO(content))

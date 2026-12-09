@@ -15,6 +15,7 @@ Legacy fallback:
   The old local JWT path (signed with JWT_SECRET) still works so that
   demo/seed users created before Supabase integration continue to function.
 """
+import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -30,6 +31,31 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .database import execute_one
+from .services.cache import cache
+
+USER_AUTH_SELECT = """
+    SELECT u.id, u.name, u.email, u.role, u.company, u.company_id,
+           u.phone, u.avatar_url, u.presence, u.presence_text,
+           u.status, u.trade, u.must_reset_password,
+           c.type AS company_type
+    FROM users u
+    LEFT JOIN companies c ON CAST(c.id AS TEXT) = CAST(u.company_id AS TEXT)
+"""
+
+
+def sanitize_avatar_url(uid: Optional[str], raw_avatar: Optional[str]) -> str:
+    """Prevent large base64 data:image strings from leaking into JSON API list/auth payloads."""
+    val = (raw_avatar or "").strip()
+    if val.startswith("data:image/"):
+        return f"/api/auth/avatar?uid={uid or 'default'}"
+    return val
+
+
+def invalidate_team_and_lookup_caches() -> None:
+    """Clear short-lived user, company, and team directory caches after writes."""
+    cache.delete("team:members")
+    cache.delete("lookup:users")
+    cache.delete("lookup:companies")
 
 ALGORITHM = "HS256"
 _bearer = HTTPBearer(auto_error=False)
@@ -41,13 +67,15 @@ _bearer = HTTPBearer(auto_error=False)
 
 def _verify_supabase_token(raw_token: str) -> Optional[dict]:
     """
-    Verify a Supabase access token by calling GET /auth/v1/user.
-    Uses direct HTTP — works with both old JWT service keys and
-    the new sb_secret_* key format.
-    Returns { supabase_uid, email } or None if invalid/not configured.
+    Verify a Supabase access token by calling GET /auth/v1/user (with 45s claim cache).
+    Works with both old JWT service keys and the new sb_secret_* key format.
     """
     if not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_ROLE_KEY:
         return None
+    tok_key = "supa_tok:" + hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    cached_claims = cache.get(tok_key)
+    if isinstance(cached_claims, dict) and cached_claims.get("supabase_uid"):
+        return cached_claims
     try:
         url = f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/user"
         req = urllib.request.Request(
@@ -60,10 +88,12 @@ def _verify_supabase_token(raw_token: str) -> Optional[dict]:
         with urllib.request.urlopen(req, timeout=5) as resp:
             data = json.loads(resp.read().decode())
             if data.get("id"):
-                return {
+                claims = {
                     "supabase_uid": data["id"],
                     "email": data.get("email", ""),
                 }
+                cache.set(tok_key, claims, ttl=45)
+                return claims
     except urllib.error.HTTPError:
         pass  # 401/403 = invalid token
     except urllib.error.URLError:
@@ -189,6 +219,22 @@ def enforce_account_status(user: dict, request: Optional[Request] = None):
 # FastAPI dependency: get_current_user
 # ---------------------------------------------------------------------------
 
+def _hydrate_user_dict(user: dict) -> dict:
+    user.pop("password_hash", None)
+    uid = str(user.get("id") or "")
+    if uid:
+        user["id"] = uid
+    user.setdefault("company_id", None)
+    user.setdefault("status", "active")
+    user.setdefault("must_reset_password", False)
+    user.setdefault("presence", "active")
+    user.setdefault("company_type", user.get("company_type") or user.get("role"))
+    safe_avatar = sanitize_avatar_url(uid, user.get("avatar_url"))
+    user["avatar_url"] = safe_avatar
+    user["avatar"] = safe_avatar
+    return user
+
+
 def get_current_user(
     request: Request = None,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
@@ -198,11 +244,8 @@ def get_current_user(
     Accepts Bearer header OR ?token= query param (for file download links).
 
     Auth priority:
-      1. Supabase token  → verified via Supabase admin API
-      2. Legacy local JWT → verified with our JWT_SECRET (demo/seed users)
-
-    In both cases, the full fresh user row is fetched from our `users` table
-    so that role, company_id, status, and permissions are always up-to-date.
+      1. Legacy local JWT → instant in-memory verify + indexed single-join DB check
+      2. Supabase token → 45s cached /auth/v1/user verification + indexed single-join DB check
     """
     raw_token = None
     if credentials:
@@ -213,19 +256,16 @@ def get_current_user(
     if not raw_token:
         # Look up the default admin by email
         default_user = execute_one(
-            "SELECT * FROM users WHERE LOWER(email) = 'uw61778@umbc.edu'"
+            f"{USER_AUTH_SELECT} WHERE LOWER(u.email) = 'uw61778@umbc.edu'"
         )
         if not default_user:
             # Fallback: any admin user
             default_user = execute_one(
-                "SELECT * FROM users WHERE role = 'admin' LIMIT 1"
+                f"{USER_AUTH_SELECT} WHERE u.role = 'admin' LIMIT 1"
             )
         if default_user:
-            default_user.pop("password_hash", None)
             default_user.setdefault("company_id", "cmp-gc-1")
-            default_user.setdefault("status", "active")
-            default_user.setdefault("must_reset_password", False)
-            default_user["avatar"] = default_user.get("avatar_url")
+            _hydrate_user_dict(default_user)
             enforce_account_status(default_user, request)
             return default_user
         raise HTTPException(
@@ -244,30 +284,26 @@ def get_current_user(
         user_id = decoded.get("id")
         if user_id:
             try:
-                user = execute_one("SELECT * FROM users WHERE id=:id", {"id": user_id})
+                user = execute_one(f"{USER_AUTH_SELECT} WHERE CAST(u.id AS TEXT)=:id", {"id": str(user_id)})
             except Exception:
                 user = None
 
         if not user and decoded.get("email"):
             try:
                 user = execute_one(
-                    "SELECT * FROM users WHERE LOWER(email)=LOWER(:email)",
+                    f"{USER_AUTH_SELECT} WHERE LOWER(u.email)=LOWER(:email)",
                     {"email": decoded.get("email")},
                 )
             except Exception:
                 user = None
 
         if user:
-            user.pop("password_hash", None)
-            user.setdefault("company_id", decoded.get("company_id"))
-            user.setdefault("status", "active")
-            user.setdefault("must_reset_password", False)
-            user["avatar"] = user.get("avatar_url")
+            if not user.get("company_id") and decoded.get("company_id"):
+                user["company_id"] = decoded.get("company_id")
+            _hydrate_user_dict(user)
         else:
             user = {k: v for k, v in decoded.items() if k != "exp"}
-            user.setdefault("status", "active")
-            user.setdefault("must_reset_password", False)
-            user["avatar"] = user.get("avatar_url")
+            _hydrate_user_dict(user)
 
         enforce_account_status(user, request)
         return user
@@ -280,12 +316,12 @@ def get_current_user(
 
         # Look up by supabase_uid first (fastest after first login)
         user = execute_one(
-            "SELECT * FROM users WHERE supabase_uid=:uid", {"uid": uid}
+            f"{USER_AUTH_SELECT} WHERE u.supabase_uid=:uid", {"uid": uid}
         )
         # Fallback: look up by email (links existing seed users on first Supabase login)
         if not user and email:
             user = execute_one(
-                "SELECT * FROM users WHERE LOWER(email)=LOWER(:email)", {"email": email}
+                f"{USER_AUTH_SELECT} WHERE LOWER(u.email)=LOWER(:email)", {"email": email}
             )
             if user:
                 # Write the supabase_uid onto the existing row for future fast lookups
@@ -299,10 +335,7 @@ def get_current_user(
                     pass  # non-fatal
 
         if user:
-            user.pop("password_hash", None)
-            user.setdefault("company_id", None)
-            user.setdefault("status", "active")
-            user.setdefault("must_reset_password", False)
+            _hydrate_user_dict(user)
             enforce_account_status(user, request)
             return user
 

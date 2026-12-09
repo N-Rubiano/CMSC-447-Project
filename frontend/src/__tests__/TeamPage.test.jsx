@@ -98,4 +98,26 @@ describe('TeamPage Component — 6 Canonical Roles & Onboarding', () => {
       );
     });
   });
+
+  it('renders tall user directories inside an uncompressed scrollable container', async () => {
+    const manyUsers = Array.from({ length: 30 }, (_, idx) => ({
+      id: `u-bulk-${idx + 1}`,
+      name: `Field Member ${idx + 1}`,
+      email: `member${idx + 1}@test.com`,
+      role: 'sub_contractor',
+      status: 'active',
+    }));
+    api.getTeam.mockResolvedValueOnce(manyUsers);
+
+    const { container } = render(<TeamPage currentUser={adminUser} projects={sampleProjects} />);
+    expect(await screen.findByText('Field Member 30')).toBeInTheDocument();
+
+    const pageEl = container.querySelector('.page-container.team-page');
+    const cardEl = container.querySelector('.team-directory-card');
+    const scrollEl = container.querySelector('.team-directory-scroll');
+    expect(pageEl).toBeInTheDocument();
+    expect(cardEl).toBeInTheDocument();
+    expect(scrollEl).toBeInTheDocument();
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(30);
+  });
 });

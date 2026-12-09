@@ -16,6 +16,9 @@ vi.mock('../services/api', () => ({
     getOfflineCacheStats: vi.fn().mockResolvedValue({ sheetsCount: 3, pinsCount: 5, queuedCount: 2 }),
     purgeOfflineCache: vi.fn().mockResolvedValue({ sheetsCount: 0, pinsCount: 0, queuedCount: 2 }),
     processSyncQueue: vi.fn().mockResolvedValue({ synced: 2 }),
+    getRolePermissions: vi.fn().mockResolvedValue(null),
+    saveRolePermissions: vi.fn().mockImplementation(async (perms) => ({ permissions: perms })),
+    resetRolePermissions: vi.fn().mockResolvedValue(null),
   },
 }));
 
@@ -128,7 +131,8 @@ describe('SettingsPage Component — Avatar & Profile', () => {
     expect(screen.getByText(/Project Name/i)).toBeInTheDocument();
   });
 
-  it('shows Role Permissions tab and RBAC matrix when logged in as admin', () => {
+  it('shows Role Permissions tab and expanded 14-capability RBAC matrix when logged in as admin', async () => {
+    localStorage.clear();
     render(
       <SettingsPage
         currentUser={mockCurrentUser} // role: 'admin'
@@ -142,7 +146,47 @@ describe('SettingsPage Component — Avatar & Profile', () => {
 
     fireEvent.click(permissionsTabBtn);
     expect(screen.getByText(/Role-Based Access Control \(RBAC\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/Project Role/i)).toBeInTheDocument();
+    expect(screen.getByText(/Capability \/ Project Role/i)).toBeInTheDocument();
+
+    // Verifies original 5 + newly added capabilities across groups
+    expect(screen.getByText('View Blueprints')).toBeInTheDocument();
+    expect(screen.getByText('Drop Pins')).toBeInTheDocument();
+    expect(screen.getByText('Draw Markups')).toBeInTheDocument();
+    expect(screen.getByText('Upload Photos')).toBeInTheDocument();
+    expect(screen.getByText('Update Work Status')).toBeInTheDocument();
+    expect(screen.getByText('Assign Subs & Leads')).toBeInTheDocument();
+    expect(screen.getByText('Approve Signoffs')).toBeInTheDocument();
+    expect(screen.getByText('Close & Delete Pins')).toBeInTheDocument();
+    expect(screen.getByText('Post Comments')).toBeInTheDocument();
+    expect(screen.getByText('Upload Docs')).toBeInTheDocument();
+    expect(screen.getByText('Upload Drawing Sets')).toBeInTheDocument();
+    expect(screen.getByText('Export PDF & CSV')).toBeInTheDocument();
+    expect(screen.getByText('Invite & Manage Team')).toBeInTheDocument();
+    expect(screen.getByText('Admin Settings')).toBeInTheDocument();
+
+    // Admin Settings safeguard for admin is locked
+    const adminLockBox = screen.getByLabelText('Admin Settings for Facility Administrator');
+    expect(adminLockBox).toBeDisabled();
+    expect(adminLockBox).toBeChecked();
+
+    // Toggle capability & save to backend API
+    const exportForInspector = screen.getByLabelText('Export PDF & CSV for Field Inspector');
+    expect(exportForInspector).not.toBeChecked();
+    fireEvent.click(exportForInspector);
+    expect(exportForInspector).toBeChecked();
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Permissions Matrix/i }));
+    await waitFor(() => {
+      expect(api.saveRolePermissions).toHaveBeenCalledTimes(1);
+    });
+
+    // Reset restores canonical defaults
+    fireEvent.click(screen.getByRole('button', { name: /Reset to Defaults/i }));
+    await waitFor(() => {
+      expect(api.resetRolePermissions).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByLabelText('Export PDF & CSV for Field Inspector')).not.toBeChecked();
   });
 
   it('hides Role Permissions tab and RBAC matrix when logged in as non-admin', () => {

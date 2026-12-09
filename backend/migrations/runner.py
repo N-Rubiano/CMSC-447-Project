@@ -1,4 +1,4 @@
-﻿"""
+"""
 migrations/runner.py  –  Sequential SQL migration runner.
 Tracks applied migrations in a schema_migrations table.
 Run:  cd backend && python -m migrations.runner
@@ -40,8 +40,23 @@ for path in files:
     try:
         for stmt in sql.split(";"):
             stmt = stmt.strip()
-            if stmt:
+            if not stmt:
+                continue
+            try:
                 execute_write(stmt)
+            except Exception as stmt_err:
+                err_msg = str(stmt_err).lower()
+                if "if not exists" in stmt.lower() and ("syntax error" in err_msg or "sqlite" in err_msg):
+                    alt_stmt = stmt.replace("IF NOT EXISTS ", "").replace("if not exists ", "")
+                    try:
+                        execute_write(alt_stmt)
+                    except Exception as alt_err:
+                        if "duplicate column" not in str(alt_err).lower() and "already exists" not in str(alt_err).lower():
+                            raise
+                elif "duplicate column" in err_msg or "already exists" in err_msg:
+                    continue
+                else:
+                    raise
         execute_write(
             "INSERT INTO schema_migrations(version,filename,checksum) VALUES(:v,:f,:c)",
             {"v":version,"f":filename,"c":checksum}

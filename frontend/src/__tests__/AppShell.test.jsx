@@ -125,4 +125,42 @@ describe('AppShell Component', () => {
     fireEvent.click(screen.getByLabelText('Clear selected building and level'));
     expect(onSelectUmbcBuilding).toHaveBeenCalledWith(null);
   });
+
+  it('clamps the desktop Building & Level Navigator left offset when anchored near the right viewport edge', () => {
+    const origInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1280 });
+
+    render(<AppShell {...defaultProps} selectedBuildingId={null} selectedFloorId={null} />);
+    const selector = document.querySelector('.selector');
+    vi.spyOn(selector, 'getBoundingClientRect').mockReturnValue({
+      left: 780,
+      top: 12,
+      right: 940,
+      bottom: 50,
+      width: 160,
+      height: 38,
+    });
+
+    const origOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get() {
+        return this.classList?.contains('sel-panel') ? 600 : 0;
+      },
+    });
+
+    try {
+      fireEvent.click(screen.getByTitle('Select building'));
+      const panel = screen.getByRole('dialog', { name: 'Building and level navigator' });
+      // 780 + 600 = 1380 > 1280 - 16 (1264), so panel shifts left by -116px
+      expect(panel.style.left).toBe('-116px');
+    } finally {
+      if (origOffsetWidth) {
+        Object.defineProperty(HTMLElement.prototype, 'offsetWidth', origOffsetWidth);
+      } else {
+        delete HTMLElement.prototype.offsetWidth;
+      }
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origInnerWidth });
+    }
+  });
 });

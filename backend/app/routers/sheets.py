@@ -25,100 +25,32 @@ from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 
 from ..auth import get_current_user
 from ..database import execute_query, execute_one, execute_write, add_audit_log, settings
-from ..permissions import can_user_access_project
+from ..permissions import can_user_access_project, has_permission
+from ..services.storage import get_writable_uploads_dir, persist_local_upload, upload_to_supabase_storage
 from ..sio import sio
-from ..config import settings as cfg
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["sheets"])
 
-try:
-    UPLOADS_DIR = Path(__file__).parent.parent.parent / "uploads"
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-except Exception:
-    UPLOADS_DIR = Path("/tmp/uploads")
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+UPLOADS_DIR = get_writable_uploads_dir()
 
 ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/tiff", "image/webp"}
 
 
 def _upload_to_supabase_storage(content: bytes, filename: str, content_type: str) -> Optional[str]:
     """Upload blueprint bytes to Supabase Storage public 'blueprints' bucket; return public URL or None."""
-    base_url = (cfg.SUPABASE_URL or "").strip().rstrip("/")
-    service_key = (cfg.SUPABASE_SERVICE_ROLE_KEY or "").strip()
-    is_vercel = bool(os.getenv("VERCEL"))
-    if not base_url or not service_key:
-        logger.warning("Supabase Storage skipped: SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is missing")
-        if is_vercel:
-            raise HTTPException(
-                500,
-                "Blueprint storage is not configured (missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY).",
-            )
-        return None
-
-    bucket = "blueprints"
-    obj_url = f"{base_url}/storage/v1/object/{bucket}/{filename}"
-    headers = {
-        "Authorization": f"Bearer {service_key}",
-        "apikey": service_key,
-        "Content-Type": content_type or "application/octet-stream",
-        "x-upsert": "true",
-    }
-
-    def _put():
-        req = urllib.request.Request(obj_url, data=content, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return resp.status in (200, 201)
-
-    err_detail = "unexpected storage response"
-    try:
-        if _put():
-            return f"{base_url}/storage/v1/object/public/{bucket}/{filename}"
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")[:300]
-        err_detail = f"HTTP {exc.code}: {body}"
-        logger.error("Supabase Storage upload failed for %s: %s", filename, err_detail)
-        if exc.code in (400, 404):
-            try:
-                bucket_req = urllib.request.Request(
-                    f"{base_url}/storage/v1/bucket",
-                    data=json.dumps({"id": bucket, "name": bucket, "public": True}).encode("utf-8"),
-                    headers={
-                        "Authorization": f"Bearer {service_key}",
-                        "apikey": service_key,
-                        "Content-Type": "application/json",
-                    },
-                    method="POST",
-                )
-                urllib.request.urlopen(bucket_req, timeout=10).read()
-                if _put():
-                    return f"{base_url}/storage/v1/object/public/{bucket}/{filename}"
-            except urllib.error.HTTPError as retry_exc:
-                retry_body = retry_exc.read().decode("utf-8", errors="replace")[:300]
-                err_detail = f"HTTP {retry_exc.code}: {retry_body}"
-                logger.error("Supabase Storage bucket create/retry failed for %s: %s", filename, err_detail)
-            except Exception as retry_exc:
-                err_detail = str(retry_exc)
-                logger.error("Supabase Storage bucket create/retry failed for %s: %s", filename, err_detail)
-    except Exception as exc:
-        err_detail = str(exc)
-        logger.error("Supabase Storage upload error for %s: %s", filename, err_detail)
-
-    if is_vercel:
-        raise HTTPException(502, f"Failed to persist blueprint to Supabase Storage ({err_detail}).")
-    return None
+    return upload_to_supabase_storage(content, filename, content_type, bucket="blueprints", label="blueprint")
 
 
 def _save_upload(file: UploadFile) -> tuple[str, str, Optional[str]]:
-    """Save uploaded file to local/tmp dir and Supabase Storage when configured.
+    """Save uploaded file to Supabase Storage (and writable local/tmp dir).
     Returns (local_path, filename, public_url_or_none)."""
     ext = Path(file.filename or "file").suffix
     filename = f"{int(datetime.now().timestamp()*1000)}-{uuid.uuid4().hex}{ext}"
-    dest = UPLOADS_DIR / filename
     content = file.file.read()
-    dest.write_bytes(content)
     public_url = _upload_to_supabase_storage(content, filename, file.content_type or "application/octet-stream")
-    return str(dest), filename, public_url
+    local_path = persist_local_upload(content, filename, public_url=public_url)
+    return local_path or str(UPLOADS_DIR / filename), filename, public_url
 
 
 def _get_pdf_page_count_and_dims(file_path: str) -> list[tuple[float, float]]:
@@ -145,9 +77,13 @@ def list_sheets(project_id: str, current_user: dict = Depends(get_current_user))
         raise HTTPException(403, "Access forbidden for this project")
     rows = execute_query(
         """SELECT s.*,
+             u.name AS uploaded_by_name,
              (SELECT COUNT(*) FROM pins WHERE sheet_id=CAST(s.id AS TEXT)) as pin_count,
              (SELECT COUNT(*) FROM pins WHERE sheet_id=CAST(s.id AS TEXT) AND status IN ('open','assigned')) as open_pin_count
-           FROM sheets s WHERE CAST(s.project_id AS TEXT)=:pid ORDER BY s.sheet_number ASC, s.created_at ASC""",
+           FROM sheets s
+           LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(s.uploaded_by AS TEXT)
+           WHERE CAST(s.project_id AS TEXT)=:pid
+           ORDER BY s.sheet_number ASC, s.created_at ASC""",
         {"pid": project_id},
     )
     for r in rows:
@@ -164,7 +100,12 @@ def list_sheets(project_id: str, current_user: dict = Depends(get_current_user))
 
 @router.get("/api/sheets/{sheet_id}")
 def get_sheet(sheet_id: str, current_user: dict = Depends(get_current_user)):
-    sheet = execute_one("SELECT * FROM sheets WHERE CAST(id AS TEXT)=:id", {"id": sheet_id})
+    sheet = execute_one(
+        """SELECT s.*, u.name AS uploaded_by_name
+           FROM sheets s LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(s.uploaded_by AS TEXT)
+           WHERE CAST(s.id AS TEXT)=:id""",
+        {"id": sheet_id},
+    )
     if not sheet:
         raise HTTPException(404, "Sheet not found")
     if not can_user_access_project(current_user, str(sheet["project_id"])):
@@ -280,8 +221,8 @@ async def upload_pdf_sheets(
     upload_file = pdf or file
     if not upload_file:
         raise HTTPException(400, "No file provided for upload.")
-    if current_user.get("role") not in ("admin", "general_contractor", "power_collaborator"):
-        raise HTTPException(403, "Only Admins, General Contractors, and Power Collaborators can upload drawings")
+    if not has_permission(current_user, "sheet.manage"):
+        raise HTTPException(403, "Forbidden: Your role does not have permission to upload drawing sets.")
     if not can_user_access_project(current_user, project_id):
         raise HTTPException(403, "Access forbidden for this project.")
 
@@ -319,7 +260,12 @@ async def upload_pdf_sheets(
                  fp=stored_file_path, fn=filename, pi=i, pc=page_count, w=int(w), h=int(h),
                  bid=resolved_bld_id, bld=buildingName, fl=floorLevel, uid=current_user.get("id"), now=now),
         )
-        sheet_rec = execute_one("SELECT * FROM sheets WHERE id=:id", {"id": sheet_id})
+        sheet_rec = execute_one(
+            """SELECT s.*, u.name AS uploaded_by_name
+               FROM sheets s LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(s.uploaded_by AS TEXT)
+               WHERE CAST(s.id AS TEXT)=:id""",
+            {"id": sheet_id},
+        )
         created_sheets.append(sheet_rec or {
             "id": sheet_id, "project_id": project_id, "sheet_number": sheet_num,
             "name": sheet_title, "discipline": discipline, "page_index": i,
@@ -359,8 +305,8 @@ async def upload_image_blueprint(
     upload_file = image or file
     if not upload_file:
         raise HTTPException(400, "No image file provided for upload.")
-    if current_user.get("role") not in ("admin", "general_contractor", "power_collaborator"):
-        raise HTTPException(403, "Only Admins, General Contractors, and Power Collaborators can upload blueprints.")
+    if not has_permission(current_user, "sheet.manage"):
+        raise HTTPException(403, "Forbidden: Your role does not have permission to upload blueprints.")
     if not can_user_access_project(current_user, project_id):
         raise HTTPException(403, "Access forbidden for this project.")
     if not _is_image(upload_file.content_type, upload_file.filename):
@@ -403,7 +349,12 @@ async def upload_image_blueprint(
                   user_company=current_user.get("company"),
                   new_value=sheet_num, details=f"Image blueprint \"{upload_file.filename}\" uploaded")
 
-    sheet = execute_one("SELECT * FROM sheets WHERE id=:id", {"id": sheet_id})
+    sheet = execute_one(
+        """SELECT s.*, u.name AS uploaded_by_name
+           FROM sheets s LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(s.uploaded_by AS TEXT)
+           WHERE CAST(s.id AS TEXT)=:id""",
+        {"id": sheet_id},
+    )
     await sio.emit("sheets:uploaded", {"projectId": project_id, "sheets": [sheet]},
                    room=f"project:{project_id}")
     return {"count": 1, "sheets": [sheet]}
@@ -415,7 +366,12 @@ async def upload_image_blueprint(
 
 @router.get("/api/sheets/{sheet_id}/versions")
 def get_versions(sheet_id: str, current_user: dict = Depends(get_current_user)):
-    sheet = execute_one("SELECT * FROM sheets WHERE id=:id", {"id": sheet_id})
+    sheet = execute_one(
+        """SELECT s.*, u.name AS uploaded_by_name
+           FROM sheets s LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(s.uploaded_by AS TEXT)
+           WHERE CAST(s.id AS TEXT)=:id""",
+        {"id": sheet_id},
+    )
     if not sheet:
         raise HTTPException(404, "Sheet not found")
     if not can_user_access_project(current_user, sheet["project_id"]):
@@ -458,10 +414,15 @@ async def upload_revision(
     floorLevel: Optional[str] = Form(None),
     current_user: dict = Depends(get_current_user),
 ):
-    if current_user.get("role") not in ("admin", "general_contractor", "power_collaborator"):
-        raise HTTPException(403, "Only Admins and General Contractors can upload blueprint revisions.")
+    if not has_permission(current_user, "sheet.manage"):
+        raise HTTPException(403, "Forbidden: Your role does not have permission to upload blueprint revisions.")
 
-    sheet = execute_one("SELECT * FROM sheets WHERE id=:id", {"id": sheet_id})
+    sheet = execute_one(
+        """SELECT s.*, u.name AS uploaded_by_name
+           FROM sheets s LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(s.uploaded_by AS TEXT)
+           WHERE CAST(s.id AS TEXT)=:id""",
+        {"id": sheet_id},
+    )
     if not sheet:
         raise HTTPException(404, "Sheet not found")
     if not can_user_access_project(current_user, sheet["project_id"]):
@@ -515,7 +476,12 @@ async def upload_revision(
                   old_value=old_version, new_value=new_version,
                   details=f"Uploaded revision \"{new_version}\" for {sheet['sheet_number']}: {change_notes}")
 
-    updated_sheet = execute_one("SELECT * FROM sheets WHERE id=:id", {"id": sheet_id})
+    updated_sheet = execute_one(
+        """SELECT s.*, u.name AS uploaded_by_name
+           FROM sheets s LEFT JOIN users u ON CAST(u.id AS TEXT)=CAST(s.uploaded_by AS TEXT)
+           WHERE CAST(s.id AS TEXT)=:id""",
+        {"id": sheet_id},
+    )
     await sio.emit("sheet:updated", updated_sheet, room=f"project:{sheet['project_id']}")
     await sio.emit("sheet:version_uploaded",
                    {"sheetId": sheet_id, "version": new_version, "sheet": updated_sheet},

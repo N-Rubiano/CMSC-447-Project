@@ -15,6 +15,7 @@ import {
   ArrowUpRight
 } from 'lucide-react';
 import './DashboardView.css';
+import { hasCapability } from '../data/rbac';
 
 export default function OngoingProjectsView({
   projects = [],
@@ -37,7 +38,7 @@ export default function OngoingProjectsView({
     return matchesSearch;
   });
 
-  const canCreate = currentUser?.role === 'admin' || currentUser?.role === 'general_contractor';
+  const canCreate = hasCapability(currentUser?.role, 'adminSettings') || hasCapability(currentUser?.role, 'manageTeam');
 
   return (
     <div className="ongoing-projects-container">

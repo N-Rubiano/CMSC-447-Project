@@ -96,7 +96,8 @@ export const INITIAL_SETTINGS = {
     defaultPriority: 'Medium',
     dueOffsetDays: '7',
     gpsCapture: true,
-    autoTradeStamp: true
+    autoTradeStamp: true,
+    photoCompression: 'high'
   },
   // 6 canonical roles — single source of truth from rbac.js
   permissions: ROLE_PERMISSIONS

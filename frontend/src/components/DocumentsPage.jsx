@@ -1,65 +1,204 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   FileText,
+  FileSpreadsheet,
+  FileImage,
+  FileCode,
   Search,
   Download,
   Eye,
-  Folder,
   Layers,
-  FileSpreadsheet,
   FileCheck,
   Clock,
-  HardHat,
-  Filter,
   Upload,
-  Plus,
   Trash2,
-  Loader2
+  Loader2,
+  ExternalLink,
+  X,
+  AlertCircle,
+  FolderOpen,
 } from 'lucide-react';
 import { api } from '../services/api';
+import './DocumentsPage.css';
 
-let _cachedDocuments = null;
+const FOLDERS = [
+  'All',
+  'Drawing Sets',
+  'RFIs',
+  'Submittals',
+  'Specifications',
+  'Closeout',
+  'General',
+];
 
-export default function DocumentsPage({ onNavigateBlueprintWithSheet, onUploadBlueprint }) {
-  const [documents, setDocuments] = useState(() => _cachedDocuments || []);
-  const [isLoading, setIsLoading] = useState(!_cachedDocuments);
+const CATEGORY_BADGE_MAP = {
+  'Drawing Sets': 'documents-category-badge--drawing-sets',
+  RFIs: 'documents-category-badge--rfis',
+  Submittals: 'documents-category-badge--submittals',
+  Specifications: 'documents-category-badge--specifications',
+  Closeout: 'documents-category-badge--closeout',
+};
+
+const DATE_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+});
+
+function formatSheetSubtitle(sheet) {
+  const parts = [sheet.building_name, sheet.floor_level, sheet.version].filter(Boolean);
+  return parts.join(' · ') || sheet.file_name || 'Linked Blueprint Sheet';
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function formatUploaderName(rawUploader, explicitName, fallback = 'Field User') {
+  const cleanExplicit = String(explicitName || '').trim();
+  if (cleanExplicit) return cleanExplicit;
+  const cleanRaw = String(rawUploader || '').trim();
+  if (!cleanRaw || UUID_RE.test(cleanRaw)) return fallback;
+  return cleanRaw;
+}
+
+function formatDocumentDate(value) {
+  if (!value) return 'Recent';
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return 'Recent';
+  return DATE_FORMATTER.format(parsed);
+}
+
+function formatFileSize(bytes, preformatted) {
+  if (preformatted) return preformatted;
+  const total = Number(bytes || 0);
+  if (total >= 1024 * 1024) {
+    return `${(total / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(total / 1024))} KB`;
+}
+
+function getFileVisual(doc) {
+  if (doc._kind === 'sheet') {
+    return { Icon: Layers, badgeClass: 'documents-file-badge--sheet' };
+  }
+  const ext = (doc.file_name || doc.name || '').split('.').pop()?.toLowerCase() || '';
+  if (ext === 'pdf') {
+    return { Icon: FileText, badgeClass: 'documents-file-badge--pdf' };
+  }
+  if (['xlsx', 'xls', 'csv', 'ods'].includes(ext)) {
+    return { Icon: FileSpreadsheet, badgeClass: 'documents-file-badge--sheet-data' };
+  }
+  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext)) {
+    return { Icon: FileImage, badgeClass: 'documents-file-badge--image' };
+  }
+  if (['dwg', 'dxf', 'rvt', 'ifc', 'cad'].includes(ext)) {
+    return { Icon: FileCode, badgeClass: 'documents-file-badge--cad' };
+  }
+  return { Icon: FileText, badgeClass: '' };
+}
+
+export default function DocumentsPage({
+  projectId = '',
+  documents: propDocuments = null,
+  sheets = [],
+  onDocumentsChange,
+  canManageDocuments,
+  onNavigateBlueprintWithSheet,
+  onUploadBlueprint,
+}) {
+  const canEdit = canManageDocuments !== undefined ? Boolean(canManageDocuments) : Boolean(onUploadBlueprint);
+
+  const [documents, setDocuments] = useState(() => (Array.isArray(propDocuments) ? propDocuments : []));
+  const [isLoading, setIsLoading] = useState(!Array.isArray(propDocuments));
   const [isUploading, setIsUploading] = useState(false);
   const [uploadError, setUploadError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [activeFolder, setActiveFolder] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
   const [docName, setDocName] = useState('');
   const [docCategory, setDocCategory] = useState('Drawing Sets');
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [busyDocId, setBusyDocId] = useState(null);
 
   const fileInputRef = useRef(null);
-
-  const folders = ['All', 'Drawing Sets', 'RFIs', 'Submittals', 'Specifications', 'Closeout', 'General'];
-
-  // Load documents from PostgreSQL database
-  const loadDocuments = async () => {
-    if (!_cachedDocuments) setIsLoading(true);
-    try {
-      const data = await api.getDocuments();
-      const list = Array.isArray(data) ? data : [];
-      _cachedDocuments = list;
-      setDocuments(list);
-    } catch (err) {
-      console.warn('Could not load documents from backend database:', err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  const titleInputRef = useRef(null);
 
   useEffect(() => {
+    if (Array.isArray(propDocuments)) {
+      setDocuments(propDocuments);
+    }
+  }, [propDocuments]);
+
+  // Close upload modal on Escape and move initial focus into title input
+  useEffect(() => {
+    if (!isUploadModalOpen) return undefined;
+    const rafId = window.requestAnimationFrame(() => {
+      titleInputRef.current?.focus();
+    });
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !isUploading) {
+        setIsUploadModalOpen(false);
+        setSelectedFile(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isUploadModalOpen, isUploading]);
+
+  const updateDocList = (updater) => {
+    setDocuments((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      if (onDocumentsChange) {
+        queueMicrotask(() => onDocumentsChange(next));
+      }
+      return next;
+    });
+  };
+
+  // Load project-scoped documents from backend database
+  useEffect(() => {
+    if (!projectId) {
+      setDocuments([]);
+      setIsLoading(false);
+      return undefined;
+    }
+    let active = true;
+    async function loadDocuments() {
+      setIsLoading(true);
+      try {
+        const data = await api.getDocuments({ project_id: projectId });
+        if (!active) return;
+        if (Array.isArray(data)) {
+          updateDocList(data);
+        }
+      } catch (err) {
+        if (active) console.warn('Could not load documents from backend database:', err);
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    }
     loadDocuments();
-  }, []);
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
+
+  const closeUploadModal = () => {
+    if (isUploading) return;
+    setIsUploadModalOpen(false);
+    setSelectedFile(null);
+    setUploadError('');
+  };
 
   const handleFileSelected = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setSelectedFile(file);
     setDocName(file.name.replace(/\.[^.]+$/, ''));
+    setUploadError('');
     setIsUploadModalOpen(true);
     e.target.value = '';
   };
@@ -67,6 +206,10 @@ export default function DocumentsPage({ onNavigateBlueprintWithSheet, onUploadBl
   const handleUploadSubmit = async (e) => {
     e.preventDefault();
     if (!selectedFile) return;
+    if (!projectId) {
+      setUploadError('Select a project before uploading a document.');
+      return;
+    }
 
     setIsUploading(true);
     setUploadError('');
@@ -75,193 +218,218 @@ export default function DocumentsPage({ onNavigateBlueprintWithSheet, onUploadBl
       formData.append('file', selectedFile);
       formData.append('name', docName.trim() || selectedFile.name);
       formData.append('category', docCategory);
+      formData.append('project_id', projectId);
 
       const created = await api.uploadDocument(formData);
-      setDocuments(prev => [created, ...prev]);
+      updateDocList((prev) => [created, ...prev.filter((d) => d.id !== created?.id)]);
       setIsUploadModalOpen(false);
       setSelectedFile(null);
       setDocName('');
     } catch (err) {
-      setUploadError(err.message || 'Failed to upload document to database');
+      setUploadError(err.message || 'Failed to upload document');
     } finally {
       setIsUploading(false);
     }
   };
 
-  const handleDeleteDocument = async (docId) => {
-    if (!window.confirm('Are you sure you want to remove this document from the database?')) return;
+  const handleConfirmDelete = async (docId) => {
+    setActionError('');
+    setBusyDocId(docId);
     try {
       await api.deleteDocument(docId);
-      setDocuments(prev => prev.filter(d => d.id !== docId));
+      updateDocList((prev) => prev.filter((d) => d.id !== docId));
+      setConfirmDeleteId(null);
     } catch (err) {
-      alert(`Error deleting document: ${err.message}`);
+      setActionError(err.message || 'Failed to delete document');
+    } finally {
+      setBusyDocId(null);
     }
   };
 
-  const filteredDocs = documents.filter(doc => {
-    if (activeFolder !== 'All' && doc.category !== activeFolder) return false;
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      return (
-        (doc.name || '').toLowerCase().includes(q) ||
-        (doc.file_name || '').toLowerCase().includes(q) ||
-        (doc.uploaded_by || '').toLowerCase().includes(q) ||
-        (doc.category || '').toLowerCase().includes(q)
-      );
+  const handleFileAction = async (doc, download) => {
+    setActionError('');
+    setBusyDocId(doc.id);
+    try {
+      await api.openOrDownloadDocument(doc, { download });
+    } catch (err) {
+      setActionError(err.message || 'Could not retrieve document file');
+    } finally {
+      setBusyDocId(null);
     }
-    return true;
-  });
+  };
 
-  // Calculate stats
-  const totalDocsCount = documents.length;
-  const pendingRFIsCount = documents.filter(d => d.category === 'RFIs').length;
-  const approvedSubmittalsCount = documents.filter(d => d.category === 'Submittals').length;
-  const drawingSetsCount = documents.filter(d => d.category === 'Drawing Sets').length;
+  // Merge uploaded project Drawing Sheets alongside Documents so Drawing Sets stay connected
+  const combinedItems = useMemo(() => {
+    const docItems = documents.map((d) => ({
+      ...d,
+      _kind: 'document',
+      uploaderLabel: formatUploaderName(d.uploaded_by, d.uploaded_by_name, 'Field User'),
+    }));
+    const sheetItems = (sheets || []).map((s) => ({
+      id: `sheet-${s.id}`,
+      _sheet: s,
+      _kind: 'sheet',
+      name: s.sheet_number ? `${s.sheet_number} — ${s.building_name || s.name || 'Drawing Sheet'}` : (s.name || 'Drawing Sheet'),
+      file_name: formatSheetSubtitle(s),
+      category: 'Drawing Sets',
+      uploaded_by: formatUploaderName(s.uploaded_by, s.uploaded_by_name, 'CAD Team'),
+      uploaderLabel: formatUploaderName(s.uploaded_by, s.uploaded_by_name, 'CAD Team'),
+      created_at: s.created_at,
+      sizeFormatted: s.page_count > 1 ? `${s.page_count} pages` : 'Blueprint Sheet',
+    }));
+    return [...docItems, ...sheetItems];
+  }, [documents, sheets]);
+
+  const folderCounts = useMemo(() => {
+    const counts = { All: combinedItems.length };
+    for (const item of combinedItems) {
+      const cat = item.category || 'General';
+      counts[cat] = (counts[cat] || 0) + 1;
+    }
+    return counts;
+  }, [combinedItems]);
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return combinedItems.filter((item) => {
+      if (activeFolder !== 'All' && (item.category || 'General') !== activeFolder) return false;
+      if (q) {
+        return (
+          (item.name || '').toLowerCase().includes(q) ||
+          (item.file_name || '').toLowerCase().includes(q) ||
+          (item.uploaderLabel || item.uploaded_by || '').toLowerCase().includes(q) ||
+          (item.category || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [combinedItems, activeFolder, searchQuery]);
+
+  const isFiltered = activeFolder !== 'All' || searchQuery.trim().length > 0;
+  const totalDocsCount = combinedItems.length;
+  const rfisCount = documents.filter((d) => d.category === 'RFIs').length;
+  const submittalsCount = documents.filter((d) => d.category === 'Submittals').length;
+  const drawingSetsCount = combinedItems.filter((d) => d.category === 'Drawing Sets').length;
+
+  const ledgerStats = [
+    { label: 'Total Documents', value: totalDocsCount, Icon: FileText, dotClass: 'documents-ledger__dot--amber' },
+    { label: 'RFIs Filed', value: rfisCount, Icon: Clock, dotClass: 'documents-ledger__dot--review' },
+    { label: 'Submittals Filed', value: submittalsCount, Icon: FileCheck, dotClass: 'documents-ledger__dot--resolved' },
+    { label: 'Drawing Sets', value: drawingSetsCount, Icon: Layers, dotClass: 'documents-ledger__dot--info' },
+  ];
+
+  const handleResetFilters = () => {
+    setActiveFolder('All');
+    setSearchQuery('');
+  };
 
   return (
-    <div className="page-container">
-      {/* Hidden file picker */}
-      <input
-        type="file"
-        ref={fileInputRef}
-        style={{ display: 'none' }}
-        onChange={handleFileSelected}
-      />
+    <div className="page-container documents-page">
+      {canEdit && (
+        <input
+          type="file"
+          ref={fileInputRef}
+          style={{ display: 'none' }}
+          onChange={handleFileSelected}
+        />
+      )}
 
-      {/* Header & Title */}
-      <div className="page-header" style={{ alignItems: 'flex-end' }}>
-        <div>
-          <h1 className="page-title" style={{ letterSpacing: '-0.02em', margin: 0 }}>
-            Project Documents &amp; Sets
-          </h1>
-          <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4, marginBottom: 0 }}>
+      {/* Header & Actions */}
+      <div className="page-header documents-header">
+        <div className="documents-header__title-group">
+          <h1 className="page-title documents-title">Project Documents &amp; Sets</h1>
+          <p className="documents-subtitle">
             Centralized drawing sets, RFIs, submittals, specifications, and closeout packages.
           </p>
         </div>
 
-        {onUploadBlueprint && (
+        {(canEdit || onUploadBlueprint) && (
           <div className="documents-header-actions">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="btn btn-primary"
-              style={{ height: 38 }}
-            >
-              <Upload size={16} strokeWidth={2} />
-              <span>Upload Document</span>
-            </button>
-            <button
-              type="button"
-              onClick={onUploadBlueprint}
-              className="btn btn-secondary"
-              style={{ height: 38 }}
-            >
-              <Layers size={16} color="var(--amber-hover)" />
-              <span>Upload Drawing Set</span>
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="btn btn-primary documents-btn-primary"
+              >
+                <Upload size={16} strokeWidth={2} aria-hidden="true" />
+                <span>Upload Document</span>
+              </button>
+            )}
+            {onUploadBlueprint && (
+              <button
+                type="button"
+                onClick={onUploadBlueprint}
+                className="btn btn-secondary documents-btn-secondary"
+              >
+                <Layers size={16} strokeWidth={2} className="documents-btn-secondary__icon" aria-hidden="true" />
+                <span>Upload Drawing Set</span>
+              </button>
+            )}
           </div>
         )}
       </div>
 
-      {/* Unified Summary Strip (tabular figures, no nested/repetitive cards) */}
-      <div style={{
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
-        backgroundColor: '#FFFFFF',
-        border: '1px solid var(--border)',
-        borderRadius: 12,
-        overflow: 'hidden',
-        boxShadow: '0 1px 2px rgba(24, 24, 27, 0.04)'
-      }}>
-        {[
-          { label: 'Total Documents', value: totalDocsCount, icon: FileText, color: 'var(--amber-hover)', bg: 'var(--amber-light)' },
-          { label: 'Active RFIs', value: pendingRFIsCount, icon: Clock, color: 'var(--status-review)', bg: 'var(--status-review-bg)' },
-          { label: 'Approved Submittals', value: approvedSubmittalsCount, icon: FileCheck, color: 'var(--status-resolved)', bg: 'var(--status-resolved-bg)' },
-          { label: 'Drawing Sets', value: drawingSetsCount, icon: Layers, color: 'var(--info)', bg: 'var(--info-bg)' },
-        ].map((stat, idx) => {
-          const StatIcon = stat.icon;
-          return (
-            <div
-              key={stat.label}
-              style={{
-                padding: '14px 18px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 12,
-                borderRight: idx < 3 ? '1px solid var(--border-subtle)' : 'none'
-              }}
-            >
-              <div style={{
-                width: 36,
-                height: 36,
-                borderRadius: 8,
-                backgroundColor: stat.bg,
-                color: stat.color,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0
-              }}>
-                <StatIcon size={18} aria-hidden="true" />
-              </div>
-              <div>
-                <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--ink)', fontVariantNumeric: 'tabular-nums', lineHeight: 1.15 }}>
-                  {stat.value}
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 500, marginTop: 2 }}>
-                  {stat.label}
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+      {/* Architectural Inventory Ledger Strip */}
+      <dl className="documents-ledger" aria-label="Document inventory summary">
+        {ledgerStats.map(({ label, value, Icon, dotClass }) => (
+          <div key={label} className="documents-ledger__cell">
+            <dt className="documents-ledger__label">
+              <span className={`documents-ledger__dot ${dotClass}`} aria-hidden="true" />
+              <span>{label}</span>
+            </dt>
+            <dd className="documents-ledger__value-row">
+              <span className="documents-ledger__value">{value}</span>
+              <Icon size={16} strokeWidth={1.75} className="documents-ledger__icon" aria-hidden="true" />
+            </dd>
+          </div>
+        ))}
+      </dl>
 
-      {/* Main Container */}
-      <div className="card" style={{ padding: '20px 24px', overflow: 'hidden' }}>
-        {/* Controls Bar: Folder Pills & Search */}
-        <div style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: 16,
-          marginBottom: 20,
-          borderBottom: '1px solid var(--border-subtle)',
-          paddingBottom: 16
-        }}>
-          {/* Folder Pills */}
-          <div className="documents-filter-pills">
-            {folders.map(folder => {
+      {/* Vault Card */}
+      <div className="documents-vault">
+        {actionError && (
+          <div role="alert" className="documents-alert">
+            <div className="documents-alert__body">
+              <AlertCircle size={16} aria-hidden="true" />
+              <span>{actionError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionError('')}
+              className="documents-alert__dismiss"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Controls Bar */}
+        <div className="documents-toolbar">
+          <div
+            className="documents-filter-pills"
+            role="group"
+            aria-label="Folder filters"
+          >
+            {FOLDERS.map((folder) => {
               const isActive = activeFolder === folder;
+              const count = folderCounts[folder] || 0;
               return (
                 <button
                   key={folder}
+                  type="button"
+                  aria-pressed={isActive}
                   onClick={() => setActiveFolder(folder)}
-                  style={{
-                    padding: '6px 14px',
-                    borderRadius: 20,
-                    fontSize: 13,
-                    fontWeight: 600,
-                    backgroundColor: isActive ? 'var(--ink)' : 'var(--surface-muted)',
-                    color: isActive ? '#FFFFFF' : 'var(--text-secondary)',
-                    border: '1px solid',
-                    borderColor: isActive ? 'var(--ink)' : 'var(--border)',
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                    flexShrink: 0,
-                    transition: 'all 150ms ease'
-                  }}
+                  className={`documents-filter-tab${isActive ? ' is-active' : ''}`}
                 >
-                  {folder}
+                  <span>{folder}</span>
+                  <span className="documents-filter-count">{count}</span>
                 </button>
               );
             })}
           </div>
 
-          {/* Search Box */}
-          <div style={{ position: 'relative', flex: '1 1 220px', minWidth: 0, maxWidth: '100%' }}>
-            <Search size={16} color="var(--text-muted)" style={{ position: 'absolute', left: 12, top: 12 }} />
+          <div className="documents-search-box">
+            <Search size={15} className="documents-search-icon" aria-hidden="true" />
             <input
               id="documents-search-input"
               name="documentsSearch"
@@ -270,235 +438,310 @@ export default function DocumentsPage({ onNavigateBlueprintWithSheet, onUploadBl
               placeholder="Search documents by title or uploader..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              style={{
-                width: '100%',
-                height: 38,
-                paddingLeft: 38,
-                paddingRight: 12,
-                borderRadius: 'var(--radius-input)',
-                border: '1px solid var(--border)',
-                fontSize: 13,
-                outline: 'none'
-              }}
+              className="documents-search-input"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="documents-search-clear"
+                aria-label="Clear document search"
+                title="Clear search"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
           </div>
         </div>
 
+        {/* Active Filter Readout */}
+        {isFiltered && !isLoading && (
+          <div className="documents-status-strip">
+            <span className="documents-status-strip__count">
+              Showing <strong>{filteredItems.length}</strong> of <strong>{totalDocsCount}</strong>{' '}
+              {totalDocsCount === 1 ? 'record' : 'records'}
+              {activeFolder !== 'All' ? ` in ${activeFolder}` : ''}
+            </span>
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="documents-status-strip__reset"
+            >
+              Reset filters
+            </button>
+          </div>
+        )}
+
         {/* Documents Table */}
-        <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-          <table style={{ width: '100%', minWidth: 620, borderCollapse: 'collapse', textAlign: 'left', fontSize: 13 }}>
+        <div className="documents-table-scroll">
+          <table className="documents-table">
             <thead>
-              <tr style={{
-                borderBottom: '1.5px solid var(--border)',
-                color: 'var(--text-muted)',
-                fontSize: 11,
-                textTransform: 'uppercase',
-                letterSpacing: '0.05em'
-              }}>
-                <th style={{ padding: '10px' }}>Document Name</th>
-                <th style={{ padding: '10px' }}>Category</th>
-                <th style={{ padding: '10px' }}>Uploader</th>
-                <th style={{ padding: '10px' }}>Date Uploaded</th>
-                <th style={{ padding: '10px' }}>Size</th>
-                <th style={{ padding: '10px', textAlign: 'right' }}>Actions</th>
+              <tr>
+                <th className="documents-col-name">Document Name</th>
+                <th className="documents-col-category">Category</th>
+                <th className="documents-col-uploader">Uploader</th>
+                <th className="documents-col-date">Date Uploaded</th>
+                <th className="documents-col-size">Size</th>
+                <th className="documents-th-actions">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {filteredDocs.map((doc) => (
-                <tr
-                  key={doc.id}
-                  style={{
-                    borderBottom: '1px solid var(--border-subtle)',
-                    transition: 'background 120ms ease'
-                  }}
-                  onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--surface-hover)'}
-                  onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
-                >
-                  <td style={{ padding: '12px 10px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                      <FileText size={18} color="var(--amber)" />
-                      <div>
-                        <div style={{ fontWeight: 600, color: 'var(--ink)' }}>{doc.name}</div>
-                        <div style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{doc.file_name}</div>
-                      </div>
-                    </div>
-                  </td>
-                  <td style={{ padding: '12px 10px' }}>
-                    <span className="chip-mono" style={{ fontSize: 11 }}>
-                      {doc.category || 'General'}
-                    </span>
-                  </td>
-                  <td style={{ padding: '12px 10px' }}>
-                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                      {doc.uploaded_by || 'Field User'}
-                    </span>
-                  </td>
-                  <td style={{ padding: '12px 10px' }}>
-                    <span className="date-mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                      {doc.created_at ? new Date(doc.created_at).toLocaleDateString() : 'Recent'}
-                    </span>
-                  </td>
-                  <td style={{ padding: '12px 10px' }}>
-                    <span style={{ fontSize: 12, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-                      {doc.sizeFormatted || `${Math.round((doc.file_size_bytes || 0) / 1024)} KB`}
-                    </span>
-                  </td>
-                  <td style={{ padding: '12px 10px', textAlign: 'right' }}>
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-                      {doc.url && (
-                        <a
-                          href={doc.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="btn-icon"
-                          style={{ width: 32, height: 32, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
-                          title="Open Document"
-                        >
-                          <Eye size={16} />
-                        </a>
-                      )}
-                      {doc.url && (
-                        <a
-                          href={doc.url}
-                          download={doc.file_name || doc.name}
-                          className="btn-icon"
-                          style={{ width: 32, height: 32, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
-                          title="Download Document"
-                        >
-                          <Download size={16} />
-                        </a>
-                      )}
-                      <button
-                        onClick={() => handleDeleteDocument(doc.id)}
-                        className="btn-icon"
-                        style={{ width: 32, height: 32, color: 'var(--crimson)' }}
-                        title="Delete Document"
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+              {filteredItems.map((doc) => {
+                const isSheet = doc._kind === 'sheet';
+                const isBusy = busyDocId === doc.id;
+                const { Icon, badgeClass } = getFileVisual(doc);
+                const categoryName = doc.category || 'General';
+                const categoryModifier = CATEGORY_BADGE_MAP[categoryName] || '';
+                const sizeLabel = formatFileSize(doc.file_size_bytes, doc.sizeFormatted);
+                const dateLabel = formatDocumentDate(doc.created_at);
 
-              {filteredDocs.length === 0 && !isLoading && (
+                return (
+                  <tr key={doc.id} className={isSheet ? 'is-sheet-row' : undefined}>
+                    <td className="documents-col-name">
+                      <div className="documents-file-cell">
+                        <div className={`documents-file-badge ${badgeClass}`} aria-hidden="true">
+                          <Icon size={17} strokeWidth={1.85} />
+                        </div>
+                        <div className="documents-file-meta">
+                          <div className="documents-file-name">{doc.name}</div>
+                          <div className="documents-file-sub">
+                            <span>{doc.file_name}</span>
+                            <span className="documents-tablet-meta">
+                              {' · '}{doc.uploaderLabel}{' · '}{sizeLabel}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="documents-col-category">
+                      <span className={`documents-category-badge ${categoryModifier}`}>
+                        {categoryName}
+                      </span>
+                    </td>
+                    <td className="documents-col-uploader">
+                      <span className="documents-uploader">
+                        {doc.uploaderLabel}
+                      </span>
+                    </td>
+                    <td className="documents-col-date">
+                      <span
+                        className="documents-date"
+                        title={doc.created_at || undefined}
+                      >
+                        {dateLabel}
+                      </span>
+                    </td>
+                    <td className="documents-col-size">
+                      <span className="documents-size">
+                        {sizeLabel}
+                      </span>
+                    </td>
+                    <td className="documents-td-actions">
+                      {isSheet ? (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateBlueprintWithSheet && onNavigateBlueprintWithSheet(doc._sheet)}
+                          className="btn btn-secondary documents-open-sheet-btn"
+                          title="Open Drawing in Blueprint Viewer"
+                        >
+                          <ExternalLink size={13} aria-hidden="true" />
+                          <span>Open Sheet</span>
+                        </button>
+                      ) : confirmDeleteId === doc.id ? (
+                        <div className="documents-confirm-delete">
+                          <button
+                            type="button"
+                            onClick={() => handleConfirmDelete(doc.id)}
+                            disabled={isBusy}
+                            className="documents-confirm-btn"
+                          >
+                            {isBusy ? 'Deleting…' : 'Confirm'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            disabled={isBusy}
+                            className="documents-cancel-btn"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="documents-row-actions">
+                          <button
+                            type="button"
+                            onClick={() => handleFileAction(doc, false)}
+                            disabled={isBusy}
+                            className="documents-action-btn"
+                            title="Open Document"
+                            aria-label={`Open ${doc.name}`}
+                          >
+                            {isBusy ? <Loader2 size={15} className="animate-spin" /> : <Eye size={16} />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleFileAction(doc, true)}
+                            disabled={isBusy}
+                            className="documents-action-btn"
+                            title="Download Document"
+                            aria-label={`Download ${doc.name}`}
+                          >
+                            <Download size={16} />
+                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(doc.id)}
+                              disabled={isBusy}
+                              className="documents-action-btn documents-action-btn--danger"
+                              title="Delete Document"
+                              aria-label={`Delete ${doc.name}`}
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+
+              {filteredItems.length === 0 && !isLoading && (
                 <tr>
-                  <td colSpan={6} style={{ padding: '48px 24px', textAlign: 'center' }}>
-                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-                      <FileText size={36} color="var(--border)" />
-                      <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--ink)' }}>
-                        {searchQuery ? `No documents found matching "${searchQuery}"` : 'No documents stored in the database yet'}
+                  <td colSpan={6} className="documents-empty-cell">
+                    <div className="documents-empty-state">
+                      <div className="documents-empty-icon" aria-hidden="true">
+                        {isFiltered ? <Search size={20} /> : <FolderOpen size={20} />}
                       </div>
-                      <div style={{ fontSize: 12, color: 'var(--text-muted)', maxWidth: 360 }}>
-                        {searchQuery
-                          ? 'Try adjusting your search query or folder filter.'
-                          : 'Upload contract specifications, RFIs, submittals, or drawing sheets to store them securely in the PostgreSQL database.'}
-                      </div>
-                      {!searchQuery && (
+                      <h3 className="documents-empty-title">
+                        {searchQuery.trim()
+                          ? `No documents found matching "${searchQuery.trim()}"`
+                          : activeFolder !== 'All'
+                            ? `No documents in ${activeFolder}`
+                            : 'No documents stored for this project yet'}
+                      </h3>
+                      <p className="documents-empty-desc">
+                        {isFiltered
+                          ? 'Clear the search term or switch back to All folders to view every project record.'
+                          : 'Upload contract specifications, RFIs, submittals, closeout packages, or drawing sets for this project.'}
+                      </p>
+                      {isFiltered ? (
+                        <button
+                          type="button"
+                          onClick={handleResetFilters}
+                          className="btn btn-secondary documents-empty-cta"
+                        >
+                          Clear Filters
+                        </button>
+                      ) : canEdit ? (
                         <button
                           type="button"
                           onClick={() => fileInputRef.current?.click()}
-                          className="btn btn-primary"
-                          style={{ marginTop: 6, fontSize: 13, padding: '7px 16px' }}
+                          className="btn btn-primary documents-btn-primary documents-empty-cta"
                         >
-                          <Upload size={15} /> Upload First Document
+                          <Upload size={15} aria-hidden="true" />
+                          <span>Upload First Document</span>
                         </button>
-                      )}
+                      ) : null}
                     </div>
                   </td>
                 </tr>
               )}
 
-              {isLoading && (
-                <tr>
-                  <td colSpan={6} style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                      <Loader2 size={18} className="animate-spin" />
-                      <span>Loading documents from database...</span>
-                    </div>
-                  </td>
-                </tr>
+              {isLoading && filteredItems.length === 0 && (
+                <>
+                  {[0, 1, 2].map((rowIdx) => (
+                    <tr key={`skeleton-${rowIdx}`} aria-hidden="true">
+                      <td className="documents-col-name">
+                        <div className="documents-file-cell">
+                          <span className="documents-skeleton-bar documents-skeleton-bar--icon" />
+                          <div className="documents-file-meta">
+                            <span className="documents-skeleton-bar documents-skeleton-bar--title" />
+                            <span className="documents-skeleton-bar documents-skeleton-bar--sub" />
+                          </div>
+                        </div>
+                      </td>
+                      <td className="documents-col-category"><span className="documents-skeleton-bar documents-skeleton-bar--sm" /></td>
+                      <td className="documents-col-uploader"><span className="documents-skeleton-bar documents-skeleton-bar--sm" /></td>
+                      <td className="documents-col-date"><span className="documents-skeleton-bar documents-skeleton-bar--sm" /></td>
+                      <td className="documents-col-size"><span className="documents-skeleton-bar documents-skeleton-bar--xs" /></td>
+                      <td className="documents-td-actions">
+                        <span className="documents-skeleton-bar documents-skeleton-bar--xs" />
+                      </td>
+                    </tr>
+                  ))}
+                  <tr className="documents-sr-only">
+                    <td colSpan={6}>Loading project documents...</td>
+                  </tr>
+                </>
               )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {/* Upload Confirmation Modal */}
+      {/* Accessible Upload Confirmation Modal */}
       {isUploadModalOpen && (
-        <div style={{
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          backgroundColor: 'rgba(0,0,0,0.5)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 1000,
-          padding: 20
-        }}>
-          <div style={{
-            backgroundColor: '#FFFFFF',
-            borderRadius: 12,
-            padding: 24,
-            width: '100%',
-            maxWidth: 450,
-            boxShadow: '0 10px 30px rgba(0,0,0,0.2)'
-          }}>
-            <h3 style={{ margin: '0 0 16px 0', fontSize: 18, fontWeight: 700, color: 'var(--ink)' }}>
-              Save Document to Database
-            </h3>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="doc-upload-modal-title"
+          onClick={closeUploadModal}
+          className="documents-modal-overlay"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="documents-modal-card"
+          >
+            <div className="documents-modal-header">
+              <h3 id="doc-upload-modal-title" className="documents-modal-title">
+                Save Project Document
+              </h3>
+              <button
+                type="button"
+                onClick={closeUploadModal}
+                disabled={isUploading}
+                className="documents-modal-close"
+                aria-label="Close upload dialog"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
 
-            {uploadError && (
-              <div style={{ padding: 10, backgroundColor: '#FEE2E2', color: '#DC2626', borderRadius: 6, fontSize: 12, marginBottom: 12 }}>
-                {uploadError}
-              </div>
-            )}
+            <form onSubmit={handleUploadSubmit} className="documents-modal-form">
+              {uploadError && (
+                <div role="alert" className="documents-modal-error">
+                  {uploadError}
+                </div>
+              )}
 
-            <form onSubmit={handleUploadSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div>
-                <label htmlFor="doc-title-input" style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                <label htmlFor="doc-title-input" className="documents-field-label">
                   Document Title
                   <span className="required-asterisk" aria-hidden="true">*</span>
                 </label>
                 <input
+                  ref={titleInputRef}
                   id="doc-title-input"
                   type="text"
                   value={docName}
                   onChange={(e) => setDocName(e.target.value)}
                   placeholder="e.g. Life Safety Spec 08-2026"
                   required
-                  style={{
-                    width: '100%',
-                    height: 38,
-                    padding: '0 12px',
-                    borderRadius: 6,
-                    border: '1px solid var(--border)',
-                    fontSize: 13,
-                    boxSizing: 'border-box'
-                  }}
+                  className="input-field documents-modal-input"
                 />
               </div>
 
               <div>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                <label htmlFor="doc-category-select" className="documents-field-label">
                   Category
                 </label>
                 <select
+                  id="doc-category-select"
                   value={docCategory}
                   onChange={(e) => setDocCategory(e.target.value)}
-                  style={{
-                    width: '100%',
-                    height: 38,
-                    padding: '0 12px',
-                    borderRadius: 6,
-                    border: '1px solid var(--border)',
-                    fontSize: 13,
-                    backgroundColor: '#FFFFFF',
-                    boxSizing: 'border-box'
-                  }}
+                  className="select-field"
                 >
                   <option value="Drawing Sets">Drawing Sets</option>
                   <option value="RFIs">RFIs</option>
@@ -509,14 +752,32 @@ export default function DocumentsPage({ onNavigateBlueprintWithSheet, onUploadBl
                 </select>
               </div>
 
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', backgroundColor: 'var(--surface-muted)', padding: 10, borderRadius: 6 }}>
-                File: <strong>{selectedFile?.name}</strong> ({(selectedFile?.size / 1024).toFixed(1)} KB)
+              <div className="documents-file-summary">
+                <div className="documents-file-summary__info">
+                  <FileText size={16} className="documents-file-summary__icon" aria-hidden="true" />
+                  <div className="documents-file-summary__text">
+                    <span className="documents-file-summary__name">{selectedFile?.name}</span>
+                    <span className="documents-file-summary__size">
+                      {((selectedFile?.size || 0) / 1024).toFixed(1)} KB
+                    </span>
+                  </div>
+                </div>
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isUploading}
+                    className="documents-file-replace"
+                  >
+                    Replace file
+                  </button>
+                )}
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 10 }}>
+              <div className="documents-modal-footer">
                 <button
                   type="button"
-                  onClick={() => { setIsUploadModalOpen(false); setSelectedFile(null); }}
+                  onClick={closeUploadModal}
                   className="btn btn-ghost"
                   disabled={isUploading}
                 >
@@ -524,12 +785,11 @@ export default function DocumentsPage({ onNavigateBlueprintWithSheet, onUploadBl
                 </button>
                 <button
                   type="submit"
-                  className="btn btn-primary"
+                  className="btn btn-primary documents-btn-primary"
                   disabled={isUploading}
-                  style={{ display: 'flex', alignItems: 'center', gap: 6 }}
                 >
                   {isUploading ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
-                  <span>{isUploading ? 'Uploading to DB...' : 'Save to Database'}</span>
+                  <span>{isUploading ? 'Uploading...' : 'Save Document'}</span>
                 </button>
               </div>
             </form>

@@ -29,7 +29,18 @@ export default function PhotosView({
 
   const loadPhotos = async () => {
     if (!project?.id) return;
-    setLoading(true);
+    let hadCached = false;
+    if (typeof api.getCachedProjectPhotos === 'function') {
+      try {
+        const cached = await api.getCachedProjectPhotos(project.id);
+        if (Array.isArray(cached) && cached.length > 0) {
+          setPhotos(cached);
+          setLoading(false);
+          hadCached = true;
+        }
+      } catch {}
+    }
+    if (!hadCached) setLoading(true);
     try {
       const data = await api.getProjectPhotos(project.id);
       setPhotos(data);
@@ -200,7 +211,7 @@ export default function PhotosView({
         </div>
       ) : (
         <div className="photos-grid">
-          {filteredPhotos.map((photo) => (
+          {filteredPhotos.map((photo, idx) => (
             <div key={photo.id} className="photo-card">
               {/* Picture with Zoom & Download overlay */}
               <div
@@ -208,7 +219,12 @@ export default function PhotosView({
                 onClick={() => setLightboxPhoto(photo)}
                 title="Click to Zoom In / Inspect Photo"
               >
-                <img src={photo.url} alt={photo.caption || 'Field photo'} />
+                <img
+                  src={photo.thumbnail_url || photo.url}
+                  alt={photo.caption || 'Field photo'}
+                  loading={idx < 12 ? 'eager' : 'lazy'}
+                  decoding="async"
+                />
                 <div className="photo-badge-type">
                   {photo.type === 'work_completed' ? 'Resolution Photo' : 'Issue Photo'}
                 </div>
@@ -276,7 +292,11 @@ export default function PhotosView({
       {/* Lightbox for Pan & Zoom */}
       {lightboxPhoto && (
         <PhotoZoomLightbox
-          photo={lightboxPhoto}
+          imageUrl={lightboxPhoto.url}
+          title={lightboxPhoto.pin_title || lightboxPhoto.caption || 'Inspection Photo'}
+          caption={lightboxPhoto.comment_body || lightboxPhoto.caption || ''}
+          uploadedBy={lightboxPhoto.uploaded_by || ''}
+          createdAt={lightboxPhoto.created_at || ''}
           onClose={() => setLightboxPhoto(null)}
         />
       )}

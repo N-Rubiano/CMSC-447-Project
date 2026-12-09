@@ -95,6 +95,58 @@ def _load_scoped_sheets_and_pins(
     return sheets, pins
 
 
+def _enrich_pins_for_export(pins: list) -> list:
+    """Attach user/company names, field photos, and recent comments to each pin for detailed PDF export."""
+    if not pins:
+        return pins
+
+    users = execute_query("SELECT id, name, role, company FROM users")
+    user_map = {str(u["id"]): u for u in users if u.get("id")}
+
+    companies = execute_query("SELECT id, name FROM companies")
+    comp_map = {str(c["id"]): c.get("name") for c in companies if c.get("id")}
+
+    pin_ids = [str(p["id"]) for p in pins if p.get("id")]
+    photos_by_pin: dict[str, list] = {}
+    comments_by_pin: dict[str, list] = {}
+    if pin_ids:
+        all_photos = execute_query("SELECT * FROM pin_photos ORDER BY created_at ASC")
+        for ph in all_photos:
+            pid = str(ph.get("pin_id") or "")
+            if pid in pin_ids:
+                photos_by_pin.setdefault(pid, []).append(ph)
+        all_comments = execute_query("SELECT * FROM comments ORDER BY created_at DESC")
+        for cm in all_comments:
+            pid = str(cm.get("pin_id") or "")
+            if pid in pin_ids:
+                comments_by_pin.setdefault(pid, []).append(cm)
+
+    enriched = []
+    for raw in pins:
+        p = dict(raw)
+        pid = str(p.get("id") or "")
+
+        creator = user_map.get(str(p.get("created_by_user_id") or ""))
+        if creator and not p.get("created_by_name"):
+            c_name = creator.get("name") or ""
+            c_comp = creator.get("company") or ""
+            p["created_by_name"] = f"{c_name} ({c_comp})" if c_comp else c_name
+
+        assignee_user = user_map.get(str(p.get("assigned_to_user_id") or ""))
+        if assignee_user and not p.get("assigned_to_name"):
+            p["assigned_to_name"] = assignee_user.get("name")
+
+        if not p.get("assigned_contractor_name") and p.get("assigned_contractor_id"):
+            p["assigned_contractor_name"] = comp_map.get(str(p.get("assigned_contractor_id"))) or ""
+        if not p.get("assigned_subcontractor_name") and p.get("assigned_subcontractor_id"):
+            p["assigned_subcontractor_name"] = comp_map.get(str(p.get("assigned_subcontractor_id"))) or ""
+
+        p["photos"] = photos_by_pin.get(pid, [])
+        p["comments"] = comments_by_pin.get(pid, [])
+        enriched.append(p)
+    return enriched
+
+
 def _export_filename(project: dict, pins: list, pin_id: Optional[str], suffix: str) -> str:
     code = project.get("code", "PRJ")
     if pin_id and pins:
@@ -149,6 +201,7 @@ async def export_punch_report(
 ):
     project = _require_export_access(current_user, project_id)
     sheets, pins = _load_scoped_sheets_and_pins(project_id, current_user, sheetId, buildingId, floorLevel, pinId)
+    pins = _enrich_pins_for_export(pins)
     audit_logs = get_audit_logs(project_id=project_id, pin_id=pinId) if pinId else get_audit_logs(project_id=project_id)
 
     pdf_bytes = generate_punch_list_report(project, pins, sheets, audit_logs)

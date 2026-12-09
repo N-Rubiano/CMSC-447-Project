@@ -462,6 +462,9 @@
 
 .shell-content {
   flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   position: relative;
   background-color: var(--surface);
@@ -522,6 +525,7 @@
   top: calc(100% + 8px);
   right: 0;
   width: 272px;
+  max-width: calc(100vw - 24px);
   background-color: #FFFFFF;
   border: 1px solid var(--border);
   border-radius: 14px;
@@ -784,7 +788,9 @@
   position: absolute;
   top: calc(100% + 8px);
   left: 0;
-  width: min(600px, 94vw);
+  width: min(600px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 84px);
   background-color: #FFFFFF;
   border-radius: 14px;
   box-shadow: 0 20px 45px rgba(24, 24, 27, 0.14), 0 4px 12px rgba(24, 24, 27, 0.06);
@@ -798,6 +804,7 @@
 }
 
 .sel-panel__head {
+  flex-shrink: 0;
   padding: 12px 14px;
   border-bottom: 1px solid var(--border-subtle, #EDE8DF);
   background-color: #FAFAF9;
@@ -805,12 +812,14 @@
   flex-direction: column;
   gap: 10px;
 }
-.sel-panel__title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sel-panel__title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .sel-panel__title { display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 700; color: var(--ink); letter-spacing: -0.01em; flex-shrink: 0; }
 .sel-panel__path-wrap {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
+  flex: 1 1 160px;
   min-width: 0;
 }
 .sel-panel__path {
@@ -902,20 +911,36 @@
 .sel-step--floor:not(:disabled):not(.is-active) { color: var(--ink); }
 .sel-step:disabled { cursor: not-allowed; opacity: 0.6; color: var(--text-muted); }
 
-.sel-panel__body { display: flex; height: min(340px, 55dvh); overflow: hidden; }
+.sel-panel__body {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: min(340px, 55dvh);
+  overflow: hidden;
+}
 
 .buildings-column {
-  width: 55%;
-  min-width: 250px;
+  flex: 0 0 52%;
+  width: 52%;
+  min-width: 0;
+  min-height: 0;
   border-right: 1px solid var(--border-subtle, #EDE8DF);
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
   padding: 8px;
   scrollbar-width: thin;
   scrollbar-color: rgba(24, 24, 27, 0.16) transparent;
 }
 .floors-column {
-  flex: 1;
+  flex: 1 1 48%;
+  min-width: 0;
+  min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
   padding: 8px 10px;
   background-color: #FAFAF9;
   scrollbar-width: thin;
@@ -959,7 +984,7 @@
   border-color: rgba(217, 119, 6, 0.3);
   color: var(--amber-hover);
 }
-.b-row__text { min-width: 0; padding-right: 8px; }
+.b-row__text { flex: 1; min-width: 0; padding-right: 8px; }
 .b-row__name {
   font-size: 12.5px;
   font-weight: 500;
@@ -987,6 +1012,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
+}
+.floors-head__row > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .floors-head__count {
   font-size: 11px;
@@ -1139,26 +1171,30 @@
 }
 
 /* ---------- Responsive (Tablet-first, Laptop, Phone) ---------- */
+@media (max-width: 1180px) {
+  .sel-panel {
+    position: fixed;
+    top: calc(var(--topbar-height, 60px) + 6px);
+    left: 16px;
+    right: 16px;
+    width: auto;
+    max-width: min(600px, calc(100vw - 32px));
+    max-height: calc(100dvh - 80px);
+    margin: 0 auto;
+    transform-origin: top center;
+  }
+  .sel-panel__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+    max-height: min(360px, 52dvh);
+  }
+}
+
 @media (max-width: 1100px) {
   .search-pill kbd { display: none; }
   .sel-btn { max-width: 165px; }
   .sel-btn--floor { max-width: 110px; }
-}
-
-@media (max-width: 1024px) {
-  .sel-panel {
-    position: fixed;
-    top: 64px;
-    left: 16px;
-    right: 16px;
-    width: auto;
-    max-width: 620px;
-    max-height: calc(100dvh - 84px);
-    margin: 0 auto;
-  }
-  .sel-panel__body {
-    height: min(360px, 52dvh);
-  }
 }
 
 @media (max-width: 900px) {
@@ -1208,7 +1244,10 @@
     max-height: calc(100dvh - 74px);
   }
   .sel-panel__body {
-    height: min(380px, 56dvh);
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+    max-height: min(380px, 56dvh);
   }
   .sel-panel__foot {
     display: none;

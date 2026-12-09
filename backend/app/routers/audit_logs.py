@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from ..auth import get_current_user
 from ..database import execute_query, execute_write
+from ..permissions import has_permission
 from ..sio import sio
 
 router = APIRouter(tags=["audit_logs"])
@@ -166,7 +167,7 @@ def clear_audit_logs(
     current_user: dict = Depends(get_current_user),
 ):
     """Clear audit logs from PostgreSQL table."""
-    if current_user.get("role") != "admin":
+    if not has_permission(current_user, "system.admin"):
         raise HTTPException(403, "Only Admins can clear audit logs.")
 
     if project_id:

@@ -76,14 +76,14 @@ app.mount("/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
 
 # Serve frontend production build if available
 FRONTEND_DIST = Path(__file__).parent.parent.parent / "frontend" / "dist"
-if FRONTEND_DIST.exists():
+if (FRONTEND_DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
 
 # ---------------------------------------------------------------------------
 # Register routers
 # ---------------------------------------------------------------------------
 
-from .routers import auth, users, companies, projects, sheets, pins, markups, reports, sync, tasks, documents, audit_logs, team
+from .routers import auth, users, companies, projects, sheets, pins, markups, reports, sync, tasks, documents, audit_logs, team, rbac
 
 app.include_router(auth.router)
 app.include_router(users.router)
@@ -98,6 +98,7 @@ app.include_router(tasks.router)
 app.include_router(documents.router)
 app.include_router(audit_logs.router)
 app.include_router(team.router)
+app.include_router(rbac.router)
 
 # ---------------------------------------------------------------------------
 # SPA catch-all (serve frontend index.html for non-API routes)
@@ -136,6 +137,11 @@ def spa_fallback(full_path: str):
 async def on_startup():
     try:
         init_db()
+        if os.getenv("RUN_STARTUP_SEED", "false").lower() == "true":
+            from .seed import seed_admin_account, seed_baseline_workspace
+
+            seed_baseline_workspace()
+            seed_admin_account()
         db_type = "PostgreSQL" if settings.use_postgres else "SQLite"
         print(f"🚀 PunchList Pro API (Python/FastAPI) starting on port {settings.PORT}")
         print(f"📦 Database: {db_type}")

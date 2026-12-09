@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Search, X, MapPin, FileText, Users, Layers, ArrowRight } from 'lucide-react';
 import { TRADES } from '../data/mockData';
+import { resolvePinAssignee } from '../utils/pinNormalize';
 
 const DISCIPLINE_TO_TRADE = {
   architectural: 'AC',
@@ -61,16 +62,17 @@ export default function QuickSearchModal({
 
   const filteredPunches = q
     ? punchItems.filter((p) => {
-        const num = p.item_number != null ? `#${p.item_number}` : '';
-        return (
-          (p.id || '').toLowerCase().includes(q) ||
-          num.toLowerCase().includes(q) ||
-          (p.title || '').toLowerCase().includes(q) ||
-          (p.assignee || '').toLowerCase().includes(q) ||
-          (p.assigned_to_company || p.company || '').toLowerCase().includes(q) ||
-          (p.trade || p.stamp_initials || p.discipline || '').toLowerCase().includes(q) ||
-          (p.room_location || p.room || '').toLowerCase().includes(q)
-        );
+      const num = p.item_number != null ? `#${p.item_number}` : '';
+      const assigneeMeta = resolvePinAssignee(p);
+      return (
+        (p.id || '').toLowerCase().includes(q) ||
+        num.toLowerCase().includes(q) ||
+        (p.title || '').toLowerCase().includes(q) ||
+        assigneeMeta.primaryLabel.toLowerCase().includes(q) ||
+        assigneeMeta.companyName.toLowerCase().includes(q) ||
+        (p.trade || p.stamp_initials || p.discipline || '').toLowerCase().includes(q) ||
+        (p.room_location || p.room || '').toLowerCase().includes(q)
+      );
       })
     : punchItems.slice(0, 4);
 
@@ -86,6 +88,8 @@ export default function QuickSearchModal({
   const filteredDocs = q
     ? documents.filter((d) =>
         (d.name || '').toLowerCase().includes(q) ||
+        (d.file_name || '').toLowerCase().includes(q) ||
+        (d.uploaded_by || '').toLowerCase().includes(q) ||
         (d.category || '').toLowerCase().includes(q)
       )
     : documents.slice(0, 3);
@@ -166,10 +170,11 @@ export default function QuickSearchModal({
               {filteredPunches.map((item) => {
                 const tr = resolveTradeInfo(item);
                 const prio = item.priority || 'Medium';
+                const assigneeMeta = resolvePinAssignee(item);
                 const metaParts = [
                   item.gridLocation ? `Grid ${item.gridLocation}` : null,
                   item.room || item.room_location || null,
-                  item.assignee || 'Unassigned',
+                  assigneeMeta.primaryLabel,
                 ].filter(Boolean);
                 return (
                   <div
@@ -287,10 +292,12 @@ export default function QuickSearchModal({
                       {d.name}
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                      {d.category} • {d.sheetRef}
+                      {[d.category || 'Document', d.file_name || d.uploaded_by || d.sheetRef].filter(Boolean).join(' · ')}
                     </div>
                   </div>
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{d.size}</span>
+                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    {d.sizeFormatted || d.size || ''}
+                  </span>
                 </div>
               ))}
             </div>

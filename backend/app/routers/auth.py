@@ -25,9 +25,12 @@ from ..auth import (
     hash_password,
     get_current_user,
     _get_supabase_client,
+    sanitize_avatar_url,
+    invalidate_team_and_lookup_caches,
 )
 from ..config import settings
 from ..database import execute_one, execute_write, add_audit_log
+from ..services.storage import get_writable_uploads_dir, upload_to_supabase_storage
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -195,54 +198,27 @@ def login(body: LoginRequest):
 
 @router.get("/me")
 def me(current_user: dict = Depends(get_current_user)):
-    user = None
-    if current_user.get("id"):
-        try:
-            user = execute_one("SELECT * FROM users WHERE id=:id", {"id": current_user.get("id")})
-        except Exception:
-            user = None
-
-    if not user and current_user.get("email"):
-        try:
-            user = execute_one(
-                "SELECT * FROM users WHERE LOWER(email)=LOWER(:email)",
-                {"email": current_user.get("email")},
-            )
-        except Exception:
-            user = None
-
-    if not user:
-        return current_user
-
-    company = None
-    if user.get("company_id"):
-        try:
-            company = execute_one("SELECT * FROM companies WHERE id=:id", {"id": user.get("company_id")})
-        except Exception:
-            company = None
-
-    # Handle avatar URL to avoid leaking massive base64 payloads in auth/session endpoint
-    avatar_url = user.get("avatar_url") or ""
-    if avatar_url.startswith("data:image/"):
-        uid = str(user.get("id") or "default")
-        avatar_url = f"/api/auth/avatar?uid={uid}"
-
-    safe = {
-        "id": str(user.get("id")),
-        "email": user.get("email"),
-        "name": user.get("name") or (user.get("email", "").split("@")[0] if user.get("email") else "User"),
-        "role": user.get("role") or "sub_contractor",
-        "company": user.get("company"),
-        "company_id": user.get("company_id"),
-        "company_type": company.get("type") if company else user.get("role"),
-        "phone": user.get("phone"),
-        "presence": user.get("presence", "active"),
-        "presence_text": user.get("presence_text"),
-        "status": user.get("status", "active"),
+    """Return authenticated user profile already loaded in get_current_user (zero duplicate SQL queries)."""
+    if not current_user:
+        return {}
+    uid = str(current_user.get("id") or "default")
+    avatar_url = sanitize_avatar_url(uid, current_user.get("avatar_url") or current_user.get("avatar"))
+    email = current_user.get("email") or ""
+    return {
+        "id": uid,
+        "email": email,
+        "name": current_user.get("name") or (email.split("@")[0] if email else "User"),
+        "role": current_user.get("role") or "sub_contractor",
+        "company": current_user.get("company"),
+        "company_id": current_user.get("company_id"),
+        "company_type": current_user.get("company_type") or current_user.get("role"),
+        "phone": current_user.get("phone"),
+        "presence": current_user.get("presence") or "active",
+        "presence_text": current_user.get("presence_text"),
+        "status": current_user.get("status") or "active",
         "avatar_url": avatar_url,
         "avatar": avatar_url,
     }
-    return safe
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +230,7 @@ def get_avatar(uid: Optional[str] = Query(None)):
     if not uid:
         raise HTTPException(400, "User ID required")
 
-    avatar_dir = Path(__file__).parent.parent.parent / "uploads" / "avatars"
+    avatar_dir = get_writable_uploads_dir("avatars")
     for ext in ("jpg", "jpeg", "png", "webp"):
         p = avatar_dir / f"{uid}.{ext}"
         if p.exists():
@@ -270,7 +246,7 @@ def get_avatar(uid: Optional[str] = Query(None)):
                 data = base64.b64decode(match.group(2))
                 return Response(content=data, media_type=media_type, headers={"Cache-Control": "public, max-age=86400"})
         elif url.startswith("/uploads/"):
-            file_path = Path(__file__).parent.parent.parent / url.lstrip("/")
+            file_path = get_writable_uploads_dir() / url.removeprefix("/uploads/")
             if file_path.exists():
                 return FileResponse(str(file_path), headers={"Cache-Control": "public, max-age=86400"})
 
@@ -301,20 +277,42 @@ def update_profile(body: ProfileUpdatePayload, current_user: dict = Depends(get_
                     ext = "jpg"
                 try:
                     data = base64.b64decode(match.group(2))
-                    avatar_dir = Path(__file__).parent.parent.parent / "uploads" / "avatars"
-                    avatar_dir.mkdir(parents=True, exist_ok=True)
-                    target_fname = f"{user_id or uuid.uuid4()}.jpg"
-                    target_path = avatar_dir / target_fname
+                    out_bytes = data
+                    out_ext = "jpg" if ext in ("jpg", "jpeg") else ext
+                    out_ct = f"image/{'jpeg' if out_ext == 'jpg' else out_ext}"
                     try:
                         from io import BytesIO
                         from PIL import Image, ImageOps
                         img = ImageOps.exif_transpose(Image.open(BytesIO(data))).convert("RGB")
                         img.thumbnail((256, 256), Image.Resampling.LANCZOS)
-                        img.save(target_path, format="JPEG", quality=82, optimize=True)
+                        buf = BytesIO()
+                        img.save(buf, format="JPEG", quality=82, optimize=True)
+                        out_bytes = buf.getvalue()
+                        out_ext = "jpg"
+                        out_ct = "image/jpeg"
                     except Exception:
-                        target_fname = f"{user_id or uuid.uuid4()}.{ext}"
-                        (avatar_dir / target_fname).write_bytes(data)
-                    raw_avatar = f"/uploads/avatars/{target_fname}"
+                        pass
+
+                    target_fname = f"{user_id or uuid.uuid4()}.{out_ext}"
+                    remote_avatar = None
+                    try:
+                        remote_avatar = upload_to_supabase_storage(
+                            out_bytes,
+                            target_fname,
+                            out_ct,
+                            bucket="avatars",
+                            label="avatar",
+                            cache_control="public, max-age=300",
+                        )
+                    except Exception:
+                        remote_avatar = None
+
+                    if remote_avatar:
+                        raw_avatar = remote_avatar
+                    else:
+                        avatar_dir = get_writable_uploads_dir("avatars")
+                        (avatar_dir / target_fname).write_bytes(out_bytes)
+                        raw_avatar = f"/uploads/avatars/{target_fname}"
                 except Exception as ex:
                     print(f"Failed to persist avatar file: {ex}")
         updates["avatar_url"] = raw_avatar
@@ -330,10 +328,12 @@ def update_profile(body: ProfileUpdatePayload, current_user: dict = Depends(get_
         else:
             sql = f"UPDATE users SET {', '.join(set_clauses)} WHERE LOWER(email)=LOWER(:email)"
             execute_write(sql, {**updates, "email": email})
+        invalidate_team_and_lookup_caches()
 
     user = None
     if user_id:
         user = execute_one("SELECT * FROM users WHERE id=:id", {"id": user_id})
+        invalidate_team_and_lookup_caches()
     if not user and email:
         user = execute_one("SELECT * FROM users WHERE LOWER(email)=LOWER(:email)", {"email": email})
 
@@ -504,6 +504,7 @@ def complete_onboarding(body: CompleteOnboardingRequest):
 
     safe_user = {k: v for k, v in updated_user.items() if k != "password_hash"}
     safe_user["company_type"] = company.get("type") if company else updated_user.get("role")
+    invalidate_team_and_lookup_caches()
 
     return {
         "message": "Password established and onboarding complete! Welcome to PunchList Pro.",
@@ -555,6 +556,7 @@ def _provision_local_user(supabase_uid: str, email: str) -> dict:
             },
         )
         user = execute_one("SELECT * FROM users WHERE id=:id", {"id": user_id})
+        invalidate_team_and_lookup_caches()
         try:
             add_audit_log(
                 action="ACCOUNT_REQUESTED",

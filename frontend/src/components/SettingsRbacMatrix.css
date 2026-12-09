@@ -1,0 +1,291 @@
+/* ==========================================================================
+   SettingsRbacMatrix.css — Role-Based Access Control Matrix Styles
+   Warm-slate architectural styling aligned with PunchList Pro Operate tokens
+   ========================================================================== */
+
+.rbac-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.rbac-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border-subtle, #EDE8DF);
+}
+
+.rbac-title {
+  margin: 0 0 4px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ink, #18181B);
+}
+
+.rbac-subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary, #3F3F46);
+  max-width: 68ch;
+}
+
+.rbac-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rbac-dirty-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-md, 6px);
+  border: 1px solid var(--warning-border, #FCD34D);
+  background-color: var(--warning-bg, #FEF3C7);
+  color: #92400E;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.rbac-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md, 6px);
+  border: 1px solid var(--danger-border, #FCA5A5);
+  background-color: var(--danger-bg, #FEE2E2);
+  color: var(--danger, #991B1B);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.rbac-alert__body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rbac-table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--border, #DCD5C8);
+  border-radius: var(--radius-lg, 8px);
+  background-color: var(--surface, #FFFFFF);
+  box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.04));
+}
+
+.rbac-table {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+}
+
+.rbac-table thead th {
+  background-color: #FAFAF8;
+  border-bottom: 1.5px solid var(--border, #DCD5C8);
+  padding: 11px 10px;
+  vertical-align: bottom;
+}
+
+.rbac-th-cap {
+  position: sticky;
+  left: 0;
+  z-index: 4;
+  min-width: 260px;
+  padding: 11px 16px !important;
+  background-color: #FAFAF8;
+  border-right: 1px solid var(--border-subtle, #EDE8DF);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, #52525B);
+}
+
+.rbac-th-role {
+  text-align: center;
+  min-width: 88px;
+}
+
+.rbac-role-col-head {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.rbac-role-short {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink, #18181B);
+  line-height: 1.25;
+}
+
+.rbac-role-key {
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-light, #71717A);
+}
+
+/* Domain Group Header Row */
+.rbac-group-row td {
+  background-color: var(--surface-muted, #F7F5F0);
+  border-top: 1px solid var(--border, #DCD5C8);
+  border-bottom: 1px solid var(--border-subtle, #EDE8DF);
+  padding: 8px 16px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--timber, #5C3A21);
+}
+
+.rbac-cap-row {
+  border-bottom: 1px solid var(--border-subtle, #EDE8DF);
+  transition: background-color 120ms ease;
+}
+
+.rbac-cap-row:hover {
+  background-color: #FBF9F5;
+}
+
+.rbac-cap-cell {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background-color: var(--surface, #FFFFFF);
+  border-right: 1px solid var(--border-subtle, #EDE8DF);
+  padding: 11px 16px;
+  transition: background-color 120ms ease;
+}
+
+.rbac-cap-row:hover .rbac-cap-cell {
+  background-color: #FBF9F5;
+}
+
+.rbac-cap-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink, #18181B);
+  line-height: 1.3;
+}
+
+.rbac-cap-desc {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-muted, #52525B);
+  line-height: 1.4;
+  margin-top: 2px;
+}
+
+.rbac-check-cell {
+  text-align: center;
+  padding: 6px;
+  vertical-align: middle;
+}
+
+.rbac-check-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-md, 6px);
+  cursor: pointer;
+  position: relative;
+  transition: background-color 140ms ease;
+}
+
+.rbac-check-label:hover:not(.is-locked) {
+  background-color: var(--surface-hover, #F2EFE9);
+}
+
+.rbac-check-label.is-locked {
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
+.rbac-checkbox {
+  width: 17px;
+  height: 17px;
+  min-height: 17px;
+  accent-color: #B45309;
+  cursor: inherit;
+  margin: 0;
+}
+
+.rbac-lock-icon {
+  position: absolute;
+  bottom: 4px;
+  right: 4px;
+  color: var(--text-muted, #52525B);
+  pointer-events: none;
+}
+
+/* Summary Footer Row */
+.rbac-table tfoot td {
+  background-color: #FAFAF8;
+  border-top: 1.5px solid var(--border, #DCD5C8);
+  padding: 10px 10px;
+}
+
+.rbac-foot-label {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  background-color: #FAFAF8;
+  border-right: 1px solid var(--border-subtle, #EDE8DF);
+  padding: 10px 16px !important;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary, #3F3F46);
+}
+
+.rbac-foot-count {
+  text-align: center;
+  font-family: var(--font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink, #18181B);
+}
+
+/* Footer Actions Bar */
+.rbac-actions-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.rbac-actions-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.rbac-save-note {
+  font-size: 12px;
+  color: var(--text-muted, #52525B);
+}
+
+@media (pointer: coarse) {
+  .rbac-check-label {
+    width: 44px;
+    height: 44px;
+  }
+}

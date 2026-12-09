@@ -15,8 +15,19 @@ import {
   Trash2
 } from 'lucide-react';
 import { INITIAL_SETTINGS } from '../data/mockData';
-import { ROLE_LABELS, ROLE_PERMISSIONS, getEffectiveRolePermissions, saveRolePermissions } from '../data/rbac';
+import {
+  ROLE_LABELS,
+  ROLE_PERMISSIONS,
+  RBAC_CAPABILITY_GROUPS,
+  CAPABILITY_KEYS,
+  getEffectiveRolePermissions,
+  saveRolePermissions,
+  hydrateRolePermissions,
+  resetRolePermissionsLocal,
+} from '../data/rbac';
 import { api } from '../services/api';
+import { getPhotoCompressionPreset, setPhotoCompressionPreset } from '../utils/imageCompressor';
+import './SettingsRbacMatrix.css';
 
 const PRESET_AVATARS = [
   {
@@ -88,11 +99,18 @@ export default function SettingsPage({ currentUser, onUpdateUser }) {
   const [activeTab, setActiveTab] = useState('profile');
   const [settings, setSettings] = useState(() => ({
     ...INITIAL_SETTINGS,
+    fieldDefaults: {
+      ...INITIAL_SETTINGS.fieldDefaults,
+      photoCompression: getPhotoCompressionPreset(),
+    },
     offlineSync: api.getOfflineSyncPrefs ? api.getOfflineSyncPrefs() : INITIAL_SETTINGS.offlineSync,
     permissions: getEffectiveRolePermissions()
   }));
   const [cacheStats, setCacheStats] = useState({ sheetsCount: 0, pinsCount: 0, queuedCount: 0 });
   const [cacheBusy, setCacheBusy] = useState(false);
+  const [rbacBusy, setRbacBusy] = useState(false);
+  const [rbacError, setRbacError] = useState('');
+  const [rbacDirty, setRbacDirty] = useState(false);
   const [saveToast, setSaveToast] = useState(false);
 
   // Profile / Avatar states
@@ -134,7 +152,20 @@ export default function SettingsPage({ currentUser, onUpdateUser }) {
     if (activeTab === 'offline') {
       refreshCacheStats();
     }
-  }, [activeTab]);
+    if (isAdmin && activeTab === 'permissions' && api.getRolePermissions) {
+      let active = true;
+      api.getRolePermissions()
+        .then((res) => {
+          if (!active || !Array.isArray(res?.permissions)) return;
+          const synced = hydrateRolePermissions(res.permissions);
+          setSettings((prev) => ({ ...prev, permissions: synced }));
+          setRbacDirty(false);
+        })
+        .catch(() => {});
+      return () => { active = false; };
+    }
+    return undefined;
+  }, [activeTab, isAdmin]);
 
   const tabs = [
     { id: 'profile', label: 'My Profile & Avatar', icon: User },
@@ -145,16 +176,59 @@ export default function SettingsPage({ currentUser, onUpdateUser }) {
     { id: 'defaults', label: 'Field Defaults', icon: Sliders }
   ];
 
-  const handleSave = (e) => {
-    e.preventDefault();
+  const handleSave = async (e) => {
+    if (e && e.preventDefault) e.preventDefault();
     if (activeTab === 'offline' && api.saveOfflineSyncPrefs) {
       api.saveOfflineSyncPrefs(settings.offlineSync);
     }
+    if (activeTab === 'defaults') {
+      setPhotoCompressionPreset(settings.fieldDefaults?.photoCompression || 'high');
+    }
     if (activeTab === 'permissions') {
-      saveRolePermissions(settings.permissions);
+      setRbacBusy(true);
+      setRbacError('');
+      try {
+        let saved = saveRolePermissions(settings.permissions);
+        if (api.saveRolePermissions) {
+          const res = await api.saveRolePermissions(saved);
+          if (Array.isArray(res?.permissions)) {
+            saved = hydrateRolePermissions(res.permissions);
+          }
+        }
+        setSettings((prev) => ({ ...prev, permissions: saved }));
+        setRbacDirty(false);
+      } catch (err) {
+        setRbacError(err?.message || 'Could not save Role Permissions to server.');
+        setRbacBusy(false);
+        return;
+      } finally {
+        setRbacBusy(false);
+      }
     }
     setSaveToast(true);
     setTimeout(() => setSaveToast(false), 2500);
+  };
+
+  const handleResetRbacDefaults = async () => {
+    setRbacBusy(true);
+    setRbacError('');
+    try {
+      let nextRows = resetRolePermissionsLocal();
+      if (api.resetRolePermissions) {
+        const res = await api.resetRolePermissions();
+        if (Array.isArray(res?.permissions)) {
+          nextRows = hydrateRolePermissions(res.permissions);
+        }
+      }
+      setSettings((prev) => ({ ...prev, permissions: nextRows }));
+      setRbacDirty(false);
+      setSaveToast(true);
+      setTimeout(() => setSaveToast(false), 2500);
+    } catch (err) {
+      setRbacError(err?.message || 'Could not reset Role Permissions.');
+    } finally {
+      setRbacBusy(false);
+    }
   };
 
   const handlePurgeCache = async () => {
@@ -183,15 +257,17 @@ export default function SettingsPage({ currentUser, onUpdateUser }) {
     }
   };
 
-  const handlePermissionToggle = (rowIndex, colKey) => {
-    setSettings((prev) => {
-      const nextPerms = [...prev.permissions];
-      nextPerms[rowIndex] = {
-        ...nextPerms[rowIndex],
-        [colKey]: !nextPerms[rowIndex][colKey]
-      };
-      return { ...prev, permissions: nextPerms };
-    });
+  const handlePermissionToggle = (roleKey, capKey) => {
+    if (roleKey === 'admin' && (capKey === 'adminSettings' || capKey === 'viewBlueprints')) {
+      return;
+    }
+    setRbacDirty(true);
+    setSettings((prev) => ({
+      ...prev,
+      permissions: prev.permissions.map((row) =>
+        row.role === roleKey ? { ...row, [capKey]: !row[capKey] } : row
+      ),
+    }));
   };
 
   const handleFileUpload = (e) => {
@@ -1010,71 +1086,144 @@ export default function SettingsPage({ currentUser, onUpdateUser }) {
 
           {/* TAB 4: Role Permissions Matrix (Admin only) */}
           {isAdmin && activeTab === 'permissions' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-              <div style={SECTION_HEAD_STYLE}>
-                <h2 style={{ fontSize: 18, fontWeight: 700, color: 'var(--ink)', margin: '0 0 4px' }}>
-                  Role-Based Access Control (RBAC)
-                </h2>
-                <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: 0 }}>
-                  Enforce operational security and least privilege across all 6 canonical field roles.
-                </p>
+            <div className="rbac-panel">
+              <div className="rbac-header">
+                <div>
+                  <h2 className="rbac-title">
+                    Role-Based Access Control (RBAC)
+                  </h2>
+                  <p className="rbac-subtitle">
+                    Enforce operational security and least privilege across all 6 canonical field roles and 14 system capabilities.
+                  </p>
+                </div>
+
+                <div className="rbac-header-meta">
+                  {rbacDirty && (
+                    <span className="rbac-dirty-pill" role="status">
+                      Unsaved changes
+                    </span>
+                  )}
+                </div>
               </div>
 
-              <div style={{ overflowX: 'auto', border: '1px solid var(--border)', borderRadius: 10 }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+              {rbacError && (
+                <div role="alert" className="rbac-alert">
+                  <div className="rbac-alert__body">
+                    <AlertCircle size={16} aria-hidden="true" />
+                    <span>{rbacError}</span>
+                  </div>
+                </div>
+              )}
+
+              <div className="rbac-table-wrap">
+                <table className="rbac-table" aria-label="Role-Based Access Control Matrix">
                   <thead>
-                    <tr style={{
-                      backgroundColor: '#FAFAF9',
-                      borderBottom: '1px solid var(--border)',
-                      color: 'var(--text-muted)',
-                      fontSize: 11,
-                      fontWeight: 700,
-                      textTransform: 'uppercase',
-                      letterSpacing: '0.04em'
-                    }}>
-                      <th style={{ padding: '11px 14px', textAlign: 'left' }}>Project Role</th>
-                      <th style={{ padding: '11px 14px', textAlign: 'left' }}>Label</th>
-                      <th style={{ padding: '11px 10px', textAlign: 'center' }}>View Blueprints</th>
-                      <th style={{ padding: '11px 10px', textAlign: 'center' }}>Drop Pins</th>
-                      <th style={{ padding: '11px 10px', textAlign: 'center' }}>Approve Signoffs</th>
-                      <th style={{ padding: '11px 10px', textAlign: 'center' }}>Upload Docs</th>
-                      <th style={{ padding: '11px 10px', textAlign: 'center' }}>Admin Settings</th>
+                    <tr>
+                      <th className="rbac-th-cap">Capability / Project Role</th>
+                      {settings.permissions.map((roleRow) => {
+                        const shortLabel = {
+                          admin: 'Admin',
+                          general_contractor: 'GC',
+                          architect: 'Architect',
+                          field_inspector: 'Inspector',
+                          sub_contractor: 'Sub',
+                          owner: 'Owner',
+                        }[roleRow.role] || roleRow.label;
+                        return (
+                          <th key={roleRow.role} className="rbac-th-role" title={roleRow.label}>
+                            <div className="rbac-role-col-head">
+                              <span className="rbac-role-short">{shortLabel}</span>
+                              <span className="rbac-role-key">{roleRow.role}</span>
+                            </div>
+                          </th>
+                        );
+                      })}
                     </tr>
                   </thead>
                   <tbody>
-                    {settings.permissions.map((row, idx) => (
-                      <tr key={row.role} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                        <td style={{ padding: '12px 14px', fontWeight: 600, color: 'var(--ink)', fontFamily: 'var(--font-mono)', fontSize: 11.5 }}>
-                          {row.role}
-                        </td>
-                        <td style={{ padding: '12px 14px', fontWeight: 600, color: 'var(--text-secondary)', fontSize: 12.5 }}>
-                          {row.label}
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <input type="checkbox" checked={row.viewBlueprints} onChange={() => handlePermissionToggle(idx, 'viewBlueprints')} />
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <input type="checkbox" checked={row.dropPins} onChange={() => handlePermissionToggle(idx, 'dropPins')} />
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <input type="checkbox" checked={row.approvePunches} onChange={() => handlePermissionToggle(idx, 'approvePunches')} />
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <input type="checkbox" checked={row.editDocs} onChange={() => handlePermissionToggle(idx, 'editDocs')} />
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <input type="checkbox" checked={row.adminSettings} onChange={() => handlePermissionToggle(idx, 'adminSettings')} />
-                        </td>
-                      </tr>
+                    {RBAC_CAPABILITY_GROUPS.map((group) => (
+                      <React.Fragment key={group.id}>
+                        <tr className="rbac-group-row">
+                          <td colSpan={1 + settings.permissions.length}>{group.title}</td>
+                        </tr>
+                        {group.capabilities.map((cap) => (
+                          <tr key={cap.key} className="rbac-cap-row">
+                            <td className="rbac-cap-cell">
+                              <div className="rbac-cap-title">{cap.label}</div>
+                              <div className="rbac-cap-desc">{cap.description}</div>
+                            </td>
+                            {settings.permissions.map((roleRow) => {
+                              const isLocked = Array.isArray(cap.lockedRoles) && cap.lockedRoles.includes(roleRow.role);
+                              const checked = Boolean(roleRow[cap.key]);
+                              return (
+                                <td key={`${cap.key}-${roleRow.role}`} className="rbac-check-cell">
+                                  <label
+                                    className={`rbac-check-label${isLocked ? ' is-locked' : ''}`}
+                                    title={isLocked ? `${cap.label} is required for ${roleRow.label}` : `${cap.label} — ${roleRow.label}`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      className="rbac-checkbox"
+                                      checked={checked}
+                                      disabled={isLocked || rbacBusy}
+                                      aria-label={`${cap.label} for ${roleRow.label}`}
+                                      onChange={() => handlePermissionToggle(roleRow.role, cap.key)}
+                                    />
+                                    {isLocked && (
+                                      <Lock size={10} className="rbac-lock-icon" aria-hidden="true" />
+                                    )}
+                                  </label>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </React.Fragment>
                     ))}
                   </tbody>
+                  <tfoot>
+                    <tr>
+                      <td className="rbac-foot-label">Enabled Capabilities</td>
+                      {settings.permissions.map((roleRow) => {
+                        const enabledCount = CAPABILITY_KEYS.filter((k) => Boolean(roleRow[k])).length;
+                        return (
+                          <td key={`count-${roleRow.role}`} className="rbac-foot-count">
+                            {enabledCount}/{CAPABILITY_KEYS.length}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
 
-              <button onClick={handleSave} className="btn btn-primary" style={{ height: 38, alignSelf: 'flex-start' }}>
-                <Save size={15} />
-                <span>Save Permissions Matrix</span>
-              </button>
+              <div className="rbac-actions-bar">
+                <div className="rbac-actions-group">
+                  <button
+                    type="button"
+                    onClick={handleSave}
+                    disabled={rbacBusy}
+                    className="btn btn-primary"
+                    style={{ height: 38 }}
+                  >
+                    <Save size={15} aria-hidden="true" />
+                    <span>{rbacBusy ? 'Saving...' : 'Save Permissions Matrix'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetRbacDefaults}
+                    disabled={rbacBusy}
+                    className="btn btn-secondary"
+                    style={{ height: 38 }}
+                  >
+                    <RefreshCw size={14} aria-hidden="true" />
+                    <span>Reset to Defaults</span>
+                  </button>
+                </div>
+                <span className="rbac-save-note">
+                  Saved overrides persist to the database and sync immediately across all active sessions.
+                </span>
+              </div>
             </div>
           )}
 
@@ -1170,6 +1319,34 @@ export default function SettingsPage({ currentUser, onUpdateUser }) {
                     <span className="toggle-slider" />
                   </label>
                 </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="photo-compression-preset"
+                  style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--ink)', marginBottom: 6 }}
+                >
+                  Photo Upload Compression
+                </label>
+                <select
+                  id="photo-compression-preset"
+                  value={settings.fieldDefaults.photoCompression || 'high'}
+                  onChange={(e) => {
+                    const nextPreset = e.target.value;
+                    setPhotoCompressionPreset(nextPreset);
+                    setSettings({
+                      ...settings,
+                      fieldDefaults: { ...settings.fieldDefaults, photoCompression: nextPreset }
+                    });
+                  }}
+                  className="select-field"
+                >
+                  <option value="high">High Clarity (1920px WebP full + 320px thumbnail)</option>
+                  <option value="compact">Field Cellular (1280px WebP full + 320px thumbnail)</option>
+                </select>
+                <p style={{ fontSize: 11.5, color: 'var(--text-muted)', margin: '6px 0 0' }}>
+                  Applies automatically to camera uploads. Architectural blueprint PDFs bypass compression cleanly.
+                </p>
               </div>
 
               <button onClick={handleSave} className="btn btn-primary" style={{ height: 38, alignSelf: 'flex-start', marginTop: 6 }}>

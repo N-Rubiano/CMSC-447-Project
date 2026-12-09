@@ -927,13 +927,24 @@ button:disabled {
    Shared Page Layout Primitives & Semantic Status Pills
    ========================================================================== */
 .page-container {
-  height: 100%;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
   padding: var(--page-py) var(--page-px);
+  padding-bottom: max(var(--page-py), calc(var(--page-py) + env(safe-area-inset-bottom, 0px)));
   background-color: var(--bg);
   display: flex;
   flex-direction: column;
   gap: var(--page-gap);
+}
+
+/* Prevent flex-column compression (e.g. cards with overflow: hidden) from clipping scrollable page sections */
+.page-container > * {
+  flex-shrink: 0;
 }
 
 .page-header {

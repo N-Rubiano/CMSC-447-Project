@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { TRADES } from '../data/mockData';
 import { api } from '../services/api';
+import { resolvePinAssignee } from '../utils/pinNormalize';
 import './Dashboard.css';
 
 const DISCIPLINE_TO_TRADE = {
@@ -245,12 +246,14 @@ export default function Dashboard({
 
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase();
+          const assigneeMeta = resolvePinAssignee(item);
           return (
             (item.id || '').toLowerCase().includes(q) ||
             (item.item_number != null ? `#${item.item_number}` : '').toLowerCase().includes(q) ||
             (item.title || '').toLowerCase().includes(q) ||
-            (item.assignee || '').toLowerCase().includes(q) ||
-            (item.company || item.assigned_to_company || '').toLowerCase().includes(q) ||
+            assigneeMeta.primaryLabel.toLowerCase().includes(q) ||
+            assigneeMeta.companyName.toLowerCase().includes(q) ||
+            assigneeMeta.contractorName.toLowerCase().includes(q) ||
             (item.gridLocation || '').toLowerCase().includes(q) ||
             (item.room || item.room_location || '').toLowerCase().includes(q) ||
             (item.trade || item.stamp_initials || item.discipline || '').toLowerCase().includes(q)
@@ -262,7 +265,10 @@ export default function Dashboard({
         let valA = a[sortField];
         let valB = b[sortField];
 
-        if (sortField === 'priority') {
+        if (sortField === 'assignee') {
+          valA = resolvePinAssignee(a).primaryLabel.toLowerCase();
+          valB = resolvePinAssignee(b).primaryLabel.toLowerCase();
+        } else if (sortField === 'priority') {
           valA = PRIORITY_WEIGHTS[(a.priority || '').toLowerCase()] || 0;
           valB = PRIORITY_WEIGHTS[(b.priority || '').toLowerCase()] || 0;
         } else if (sortField === 'status') {
@@ -773,7 +779,7 @@ export default function Dashboard({
                 {filteredPunches.map((punch) => {
                   const tr = resolveTradeInfo(punch);
                   const roomLabel = punch.room || punch.room_location || 'Field Location';
-                  const companyLabel = punch.company || punch.assigned_to_company || 'Trade Partner';
+                  const assigneeMeta = resolvePinAssignee(punch);
                   const dueLabel = punch.dueDate || punch.due_date || '—';
                   return (
                     <tr
@@ -809,8 +815,10 @@ export default function Dashboard({
                       <td>{getPriorityBadge(punch.priority)}</td>
                       <td>{getStatusBadge(punch.status)}</td>
                       <td>
-                        <div className="punch-assignee-name">{punch.assignee || 'Unassigned'}</div>
-                        <div className="punch-assignee-company">{companyLabel}</div>
+                        <div className="punch-assignee-name">{assigneeMeta.primaryLabel}</div>
+                        {assigneeMeta.secondaryLabel && (
+                          <div className="punch-assignee-company">{assigneeMeta.secondaryLabel}</div>
+                        )}
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         <span className="punch-due-date">{dueLabel}</span>
@@ -960,7 +968,9 @@ export default function Dashboard({
                     <div className="approval-item-card__title">{item.title}</div>
 
                     <div className="approval-item-card__bottom">
-                      <span className="approval-item-card__by">By {item.assignee || 'Subcontractor'}</span>
+                      <span className="approval-item-card__by">
+                        By {resolvePinAssignee(item).primaryLabel || 'Subcontractor'}
+                      </span>
                       {onApprovePunch && (
                         <button
                           type="button"

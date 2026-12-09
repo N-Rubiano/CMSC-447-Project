@@ -411,7 +411,7 @@ export default function FieldReportView({
                         onClick={() => setLightboxPhoto(ph)}
                         title="Click to zoom in on photo"
                       >
-                        <img src={ph.url} alt={ph.caption || 'Field attachment'} />
+                        <img src={ph.thumbnail_url || ph.url} alt={ph.caption || 'Field attachment'} loading="lazy" />
                         <div className="field-report-photo-zoom-hint">
                           <ZoomIn size={10} /> Inspect
                         </div>

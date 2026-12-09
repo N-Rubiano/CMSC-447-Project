@@ -96,6 +96,8 @@ sdd_assets/
 .agents/
 .gemini/
 .impeccable/
+./taste-skill/
+skills-lock.json
 .github/hooks/
 scratch/
 unslop-story/
